@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Time-Travel Web</title>
+  <link rel="stylesheet" href="dashboard.css">
+</head>
+<body>
+  <header>
+    <h1>Time-Travel Web</h1>
+    <button type="button" id="pause" class="pause" aria-pressed="true">Recording: ON</button>
+  </header>
+
+  <section id="privacy">
+    <h2>Exclude list</h2>
+    <p class="hint">Skipped by default: banking, email, health, password/login pages. Add your own below, one per line (e.g. <code>example.com</code> or <code>example.com/private</code>). Incognito is never recorded.</p>
+    <textarea id="exclude" rows="4" spellcheck="false"></textarea>
+    <button id="saveExclude" type="button">Save list</button>
+    <span id="saved" class="hint"></span>
+  </section>
+
+  <section>
+    <h2>Recorded pages <span id="count" class="hint"></span></h2>
+    <p class="hint">Stage 1 placeholder: a plain list. The tree comes in Stage 2.</p>
+    <ul id="nodes"></ul>
+    <p id="empty" class="hint" hidden>No pages recorded yet. Browse a few normal pages, then reload this tab.</p>
+  </section>
+
+  <script type="module" src="dashboard.js"></script>
+</body>
+</html>

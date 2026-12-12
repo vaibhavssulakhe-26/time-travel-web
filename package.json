@@ -1,0 +1,6 @@
+{
+  "name": "time-travel-web",
+  "private": true,
+  "type": "module",
+  "description": "Local-first browsing memory (Chrome MV3 extension). No dependencies."
+}

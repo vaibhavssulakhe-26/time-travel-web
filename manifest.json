@@ -1,0 +1,25 @@
+{
+  "manifest_version": 3,
+  "name": "Time-Travel Web",
+  "version": "0.1.0",
+  "description": "A local-first browsing memory: every page you visit becomes a node in a tree you can revisit.",
+  "minimum_chrome_version": "110",
+  "permissions": ["storage", "tabs", "webNavigation", "history", "scripting"],
+  "host_permissions": ["<all_urls>", "http://127.0.0.1:11434/*"],
+  "background": {
+    "service_worker": "background.js",
+    "type": "module"
+  },
+  "content_scripts": [
+    {
+      "matches": ["<all_urls>"],
+      "js": ["content.js"],
+      "run_at": "document_idle",
+      "all_frames": false
+    }
+  ],
+  "action": {
+    "default_title": "Open Time-Travel Web"
+  },
+  "incognito": "not_allowed"
+}
