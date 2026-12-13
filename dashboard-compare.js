@@ -11,7 +11,7 @@ function el(tag, cls, text) {
   return e;
 }
 
-export function initCompare({ getById, getShot, openUrl }) {
+export function initCompare({ getById, getShot, openUrl, onChange = () => {} }) {
   let pinned = null;
   let open = null; // { a, b }
   let urls = [];
@@ -33,12 +33,14 @@ export function initCompare({ getById, getShot, openUrl }) {
     hint.hidden = !pinned;
     hint.textContent = pinned ? "Pick a second card (click, or Ctrl/Shift-click) to compare with A." : "";
     $("compareBtn").textContent = pinned ? "Compare: pick page B…" : "Compare";
+    onChange();
   }
 
   function clearHighlight() {
     for (const c of document.querySelectorAll(".cmp-a, .cmp-b, .cmp-path, .cmp-dim, .cmp-hot")) {
       c.classList.remove("cmp-a", "cmp-b", "cmp-path", "cmp-dim", "cmp-hot");
     }
+    onChange();
   }
   // Highlight both paths on the tree; safe to call after every re-render.
   function highlight() {
@@ -204,6 +206,7 @@ export function initCompare({ getById, getShot, openUrl }) {
       return true;
     },
     isPinned: () => pinned,
+    pair: () => (open ? { a: open.a, b: open.b } : null),
     isOpen: () => !!open,
     refresh() { updatePin(); if (open) { const m = getById(); if (!m.has(open.a) || !m.has(open.b)) close(); else highlight(); } },
   };

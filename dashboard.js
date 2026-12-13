@@ -1,4 +1,11 @@
-import { getAllNodes, getShot, addNodesBulk, deleteSampleNodes } from "./lib/db.js";
+import { getAllNodes, getShot, addNodesBulk, deleteSampleNodes, applyDelete, countData, clearAllData } from "./lib/db.js";
+import { planDelete, countsText } from "./lib/delete.js";
+import { normalizeLayout } from "./lib/layout.js";
+import { initScrubber } from "./dashboard-scrubber.js";
+import { initRail } from "./dashboard-rail.js";
+import { initHover } from "./dashboard-hover.js";
+import { sheetMaxHeight } from "./lib/sheet.js";
+import { flowNoteVisible } from "./lib/flow.js";
 import { getSettings, setSettings } from "./lib/settings.js";
 import { normalizeUserEntries } from "./lib/exclude.js";
 import { limitNodes, layoutTree, signature, fitView, MAX_NODES } from "./lib/tree.js";
@@ -6,6 +13,8 @@ import { historyToNodes } from "./lib/importer.js";
 import { generateSamples } from "./lib/sample.js";
 import { initSearch } from "./dashboard-search.js";
 import { initCompare } from "./dashboard-compare.js";
+import { initStrip } from "./dashboard-strip.js";
+import { initCursor } from "./dashboard-cursor.js";
 
 const $ = (id) => document.getElementById(id);
 const reduceMotion = () => matchMedia("(prefers-reduced-motion: reduce)").matches;
@@ -14,7 +23,7 @@ const POLL_MS = 3000;
 
 const state = {
   nodes: [], all: [], pos: new Map(), found: new Set(), byId: new Map(), layout: null, sig: "", total: 0,
-  selectedId: null, view: "tree", scale: 1, tx: 0, ty: 0, fitted: false,
+  selectedId: null, view: "strip", scale: 1, tx: 0, ty: 0, fitted: false,
 };
 
 // ---------- settings: recording toggle, exclude list, theme ----------
@@ -25,6 +34,7 @@ function applyTheme(theme) {
   $("theme").textContent = eff === "dark" ? "☀" : "☾"; // shows the theme you will switch to
   $("theme").title = eff === "dark" ? "Switch to light theme" : "Switch to dark theme";
   state.effTheme = eff;
+  if (strip) strip.redraw();
 }
 
 async function initSettings() {
@@ -36,14 +46,11 @@ async function initSettings() {
     applyTheme(next);
   });
 
-  const pause = $("pause");
-  const show = (paused) => {
-    pause.setAttribute("aria-pressed", String(!paused));
-    pause.textContent = paused ? "Recording: OFF" : "Recording: ON";
-  };
+  const pause = $("pause"); // "Pause tracking" switch: on = paused (same stored setting; the toolbar badge follows it)
+  const show = (paused) => { pause.setAttribute("aria-checked", String(!!paused)); };
   show(s.paused);
   pause.addEventListener("click", async () => {
-    const paused = pause.getAttribute("aria-pressed") === "true"; // currently ON -> turn OFF
+    const paused = pause.getAttribute("aria-checked") !== "true";
     await setSettings({ paused });
     show((await getSettings()).paused);
   });
@@ -178,6 +185,7 @@ function markSelected() {
   for (const e of document.querySelectorAll(".edge")) {
     if (e.dataset.to === state.selectedId || e.dataset.from === state.selectedId) e.classList.add("hot");
   }
+  if (strip) strip.redraw();
 }
 function markCompare() { if (compare) compare.refresh(); }
 
@@ -327,15 +335,49 @@ function initViewport() {
   $("compareBtn").addEventListener("click", () => compare && compare.onButton(state.selectedId));
 }
 
-function setView(v) {
+// Flow: "Branch from <title>" chip next to the focus card, with a button back to the fork node.
+function showBranchChip(info) {
+  const chip = $("branchChip");
+  if (!info) { chip.hidden = true; return; }
+  const t = info.forkTitle || "an earlier page";
+  $("bcText").textContent = "Branch from " + (t.length > 38 ? t.slice(0, 37) + "…" : t);
+  chip.dataset.fork = String(info.forkIndex);
+  chip.hidden = false;
+  const W = document.querySelector(".stripStage").clientWidth;
+  chip.style.left = `${Math.max(8, Math.min(info.rect.x, W - chip.offsetWidth - 8))}px`;
+  chip.style.top = `${Math.max(8, info.rect.y - chip.offsetHeight - 8)}px`;
+}
+
+// Flow without any branch in the loaded pages: a small hint at the top left (gone once a branch exists).
+function updateFlowNote() {
+  const f = strip && strip.getFlow();
+  $("flowNote").hidden = !flowNoteVisible({ mode: strip ? strip.getLayout() : "", branchCount: f ? f.branches.length : 0, nodeCount: strip ? strip.count() : 0 });
+}
+
+function showFx(on) {
+  $("fxToggle").setAttribute("aria-pressed", String(on));
+  $("fxToggle").textContent = on ? "Effects: ON" : "Effects: OFF";
+}
+const VIEWS = ["strip", "tree", "list"];
+function setView(v, persist = true) {
+  if (v === "strip" && !strip) v = "tree";
   state.view = v;
+  if (persist) { try { localStorage.setItem("ttw.view", v); } catch {} }
+  $("stripView").hidden = v !== "strip";
   $("treeView").hidden = v !== "tree";
   $("listView").hidden = v !== "list";
   $("treeTools").hidden = v !== "tree";
+  $("fxToggle").hidden = v !== "strip";
+  $("layoutWrap").hidden = v !== "strip";
+  $("viewStrip").setAttribute("aria-pressed", String(v === "strip"));
   $("viewTree").setAttribute("aria-pressed", String(v === "tree"));
   $("viewList").setAttribute("aria-pressed", String(v === "list"));
   if (v === "tree" && !state.fitted && state.layout) { fit(false); state.fitted = true; }
   if (v === "list") renderList();
+  if (strip) { if (v === "strip") strip.redraw(); else strip.release(); }
+}
+function savedView() {
+  try { const v = localStorage.getItem("ttw.view"); return VIEWS.includes(v) ? v : "strip"; } catch { return "strip"; }
 }
 
 // ---------- data load + auto-refresh (poll while visible; render only on change) ----------
@@ -352,10 +394,23 @@ async function refresh(force = false) {
   state.layout = layoutTree(shown);
   if (state.selectedId && !state.byId.has(state.selectedId)) state.selectedId = null;
   renderTree();
+  updateStripData();
+  $("welcome").hidden = all.length > 0;
   if (state.view === "list") renderList();
   if (!state.fitted && state.view === "tree") { fit(false); state.fitted = true; }
   showDetail();
   if (search) search.kick();
+}
+
+function updateStripData() {
+  if (!strip) return;
+  strip.setNodes(state.nodes, state.total);
+  if (scrub) { scrub.setNodes(strip.getNodes()); scrub.setPos(strip.getPos()); }
+  if (rail) { rail.setNodes(strip.getNodes()); rail.setFocus(strip.getPos()); }
+  updateFlowNote();
+  const note = $("stripNote");
+  note.hidden = !strip.capped();
+  note.textContent = `Showing the newest ${strip.count()} of ${state.total} pages (Tree view shows up to ${MAX_NODES})`;
 }
 
 let timer = null;
@@ -367,10 +422,54 @@ function stopPolling() { if (timer) { clearInterval(timer); timer = null; } }
 
 let search = null;
 let compare = null;
+let strip = null;
+let scrub = null;
+let rail = null;
+let hover = null;
+
+function initCleanup() {
+  const msg = (t) => { $("dataMsg").textContent = t; };
+  $("deleteNode").addEventListener("click", async () => {
+    const n = state.byId.get(state.selectedId);
+    if (!n) return;
+    const kids = state.all.filter((x) => x.parentId === n.id).length;
+    const ok = confirm(`Delete this page from your archive?\n\n${n.title || n.url}\n\nIts screenshot and search vector are removed too.${kids ? ` The ${kids} page${kids === 1 ? "" : "s"} that followed it will be attached to its parent.` : ""}\nThis cannot be undone.`);
+    if (!ok) return;
+    try {
+      await applyDelete(planDelete(state.all, n.id));
+      state.selectedId = null;
+      setFound(new Set());
+      $("searchResults").hidden = true; // results may list the deleted page
+      await refresh(true); // also re-checks the search index
+      msg("Deleted 1 page.");
+    } catch (e) { msg("Delete failed: " + (e && e.message)); }
+  });
+
+  const box = $("clearAllBox"), input = $("clearAllInput"), go = $("clearAllGo");
+  $("clearAllBtn").addEventListener("click", async () => {
+    try { $("clearAllCounts").textContent = "This will delete " + countsText(await countData()) + "."; } catch (e) { $("clearAllCounts").textContent = "Could not count your data: " + (e && e.message); }
+    input.value = ""; go.disabled = true; box.hidden = false; input.focus();
+  });
+  input.addEventListener("input", () => { go.disabled = input.value !== "DELETE"; });
+  $("clearAllCancel").addEventListener("click", () => { box.hidden = true; input.value = ""; go.disabled = true; });
+  go.addEventListener("click", async () => {
+    if (input.value !== "DELETE") return;
+    try {
+      const c = await countData();
+      await clearAllData();
+      state.selectedId = null;
+      setFound(new Set());
+      $("searchResults").hidden = true;
+      box.hidden = true; input.value = ""; go.disabled = true;
+      await refresh(true);
+      msg(`Deleted ${countsText(c)}.`);
+    } catch (e) { msg("Clear failed: " + (e && e.message)); }
+  });
+}
 
 function initDataTools() {
   const msg = (t) => { $("dataMsg").textContent = t; };
-  $("importHistory").addEventListener("click", async () => {
+  const doImport = async () => {
     try {
       const st = await getSettings();
       const items = await chrome.history.search({ text: "", startTime: Date.now() - 30 * 86400000, maxResults: 300 });
@@ -379,14 +478,18 @@ function initDataTools() {
       msg(`Imported ${nodes.length} pages (skipped ${skipped}: excluded, duplicate or outside 30 days).`);
       await refresh(true);
     } catch (e) { msg("Import failed: " + (e && e.message)); }
-  });
-  $("loadSample").addEventListener("click", async () => {
+  };
+  const doSample = async () => {
     const have = new Set((await getAllNodes()).map((n) => n.id));
     const fresh = generateSamples(Date.now()).filter((n) => !have.has(n.id));
     await addNodesBulk(fresh);
     msg(fresh.length ? `Loaded ${fresh.length} SAMPLE nodes (fake demo pages).` : "Sample data is already loaded.");
     await refresh(true);
-  });
+  };
+  $("importHistory").addEventListener("click", doImport);
+  $("loadSample").addEventListener("click", doSample);
+  $("welcomeImport").addEventListener("click", doImport);
+  $("welcomeSample").addEventListener("click", doSample);
   $("removeSample").addEventListener("click", async () => {
     const n = await deleteSampleNodes();
     msg(`Removed ${n} sample nodes. Real and imported pages were not touched.`);
@@ -394,24 +497,134 @@ function initDataTools() {
   });
 }
 
+// First look: once per browser session, sweep from the oldest to the newest page (calm, any input skips it).
+async function maybeIntro() {
+  if (!strip || state.view !== "strip") return;
+  let played = false;
+  try { played = !!(await chrome.storage.session.get({ ttwIntroPlayed: false })).ttwIntroPlayed; } catch { try { played = sessionStorage.getItem("ttw.intro") === "1"; } catch {} }
+  if (played) return;
+  if (!strip.playIntro()) return; // too few pages, reduced motion, ...
+  try { await chrome.storage.session.set({ ttwIntroPlayed: true }); } catch { try { sessionStorage.setItem("ttw.intro", "1"); } catch {} }
+}
+
+// Search results sheet: docked above the search bar, at most ~35% of the window; Esc or Close hides it.
+// Settings drawer (privacy exclude list, demo data and cleanup, AI search settings) opened by the gear.
+function initDrawer() {
+  const drawer = $("settingsDrawer"), gear = $("gear");
+  const open = (on) => {
+    drawer.hidden = !on;
+    gear.setAttribute("aria-expanded", String(on));
+    if (on) $("drawerClose").focus(); else gear.focus();
+  };
+  gear.addEventListener("click", () => open(drawer.hidden));
+  $("drawerClose").addEventListener("click", () => open(false));
+  document.addEventListener("keydown", (e) => { if (e.key === "Escape" && !drawer.hidden) open(false); });
+}
+
+// "Scroll to travel through time" fades out after the first scroll in this session.
+function initScrollHint() {
+  const hint = $("scrollHint");
+  let seen = false;
+  try { seen = sessionStorage.getItem("ttw.scrolled") === "1"; } catch {}
+  if (seen) hint.classList.add("gone");
+  $("stripCanvas").addEventListener("wheel", () => {
+    if (hint.classList.contains("gone")) return;
+    hint.classList.add("gone");
+    try { sessionStorage.setItem("ttw.scrolled", "1"); } catch {}
+  }, { passive: true });
+}
+
+function initSheet() {
+  const apply = () => $("searchSheet").style.setProperty("--sheet-max", sheetMaxHeight(window.innerHeight) + "px");
+  apply();
+  window.addEventListener("resize", apply);
+  $("sheetClose").addEventListener("click", () => { $("searchResults").hidden = true; });
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && !$("searchResults").hidden) $("searchResults").hidden = true;
+  });
+}
+
 async function main() {
+  initSheet();
+  initDrawer();
+  initScrollHint();
   await initSettings();
   initViewport();
+  $("viewStrip").addEventListener("click", () => setView("strip"));
   $("viewTree").addEventListener("click", () => setView("tree"));
   $("viewList").addEventListener("click", () => setView("list"));
   initDataTools();
+  initCleanup();
   compare = initCompare({
     getById: () => state.byId,
     getShot,
     openUrl: (url) => chrome.tabs.create({ url }),
+    onChange: () => { if (strip) strip.redraw(); },
   });
+  let fxOn = true, layout = "flow";
+  try {
+    const st = await chrome.storage.local.get({ effects: true, stripLayout: "flow" });
+    fxOn = st.effects !== false;
+    layout = normalizeLayout(st.stripLayout);
+  } catch {}
+  showFx(fxOn);
+  $("layoutSel").value = layout;
+  $("bcBack").addEventListener("click", () => { if (strip) strip.goToIndex(Number($("branchChip").dataset.fork), false); });
+  $("layoutSel").addEventListener("change", () => {
+    const v = normalizeLayout($("layoutSel").value);
+    if (strip) strip.setLayout(v);
+    updateFlowNote();
+    try { chrome.storage.local.set({ stripLayout: v }); } catch {}
+  });
+  scrub = initScrubber({ goToIndex: (i, instant) => { if (strip) strip.goToIndex(i, instant); } });
+  rail = initRail({ goToIndex: (i, instant) => { if (strip) strip.goToIndex(i, instant); } });
+  hover = initHover({ stage: document.querySelector(".stripStage"), getNode: (id) => state.byId.get(id), getShot, openPage });
+  $("fxToggle").addEventListener("click", () => {
+    const next = $("fxToggle").getAttribute("aria-pressed") !== "true";
+    showFx(next);
+    $("fxNote").hidden = true;
+    if (strip) strip.setEffects(next);
+    try { chrome.storage.local.set({ effects: next }); } catch {}
+  });
+  try {
+    strip = initStrip({
+      canvas: $("stripCanvas"),
+      getShot,
+      getTheme: () => state.effTheme,
+      getMarks: () => {
+        const p = compare && compare.pair();
+        return { selected: state.selectedId, a: p && p.a, b: p && p.b, pinned: compare && compare.isPinned(), found: state.found };
+      },
+      onSelect: (id) => { if (compare && compare.onPick(id)) return; select(id); },
+      onOpen: openPage,
+      effects: fxOn,
+      layout,
+      onTravel: (pos) => { if (scrub) scrub.setPos(pos); if (rail) rail.setFocus(pos); },
+      onBranch: showBranchChip,
+      onHover: (info) => { if (!hover) return; if (info) hover.show(info.id, info.rect); else hover.hide(); },
+      onEffectsOff: () => { showFx(false); try { chrome.storage.local.set({ effects: false }); } catch {} $("fxNote").hidden = false; $("fxNote").textContent = "Effects were turned off automatically because drawing was slow. Use the Effects button to turn them back on."; },
+      onFail: () => { $("stripNote").hidden = false; $("stripNote").textContent = "Strip view is not available here; showing the Tree."; setView("tree", false); },
+    });
+  } catch (e) { console.warn("Strip init failed", e); strip = null; }
+  initCursor({ isOverCard: (e) => !!(strip && state.view === "strip" && e.target === $("stripCanvas") && strip.hitTest(e.clientX, e.clientY)) });
   search = await initSearch({
     getAllNodes: () => state.all,
     setFound,
-    onPick: (id) => { select(id); if (state.view !== "tree") return true; return centerOn(id); },
+    onPick: (id) => {
+      select(id);
+      if (state.view === "list") return true;
+      if (state.view === "strip") {
+        if (strip && strip.travelTo(id)) return true;
+        if (!state.pos.has(id)) return false;
+        setView("tree", false); // older than the strip's 60: show it in the tree instead
+      }
+      return centerOn(id);
+    },
   });
+  setView(savedView(), false);
   await refresh(true);
-  setView("tree");
+  setView(state.view, false);
+  maybeIntro().catch(console.warn);
   document.addEventListener("visibilitychange", () => {
     if (document.hidden) stopPolling();
     else { refresh().catch(console.warn); startPolling(); }

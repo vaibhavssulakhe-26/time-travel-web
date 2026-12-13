@@ -153,6 +153,7 @@ function initSearchBar() {
     const row = e.target.closest(".result");
     if (!row) return;
     const shown = api.onPick(row.dataset.id);
+    $("searchResults").hidden = true; // close the sheet; the strip jumps to the page
     $("searchStatus").textContent = shown ? "" : "That page is older than the latest 300 and is not drawn in the tree; details are shown.";
   });
 }
