@@ -1,10 +1,11 @@
 import { reportError } from "./dashboard-errors.js";
 import { getAllNodes, getShot, addNodesBulk, deleteSampleNodes, applyDelete, countData, clearAllData } from "./lib/db.js";
 import { planDelete, countsText } from "./lib/delete.js";
-import { normalizeLayout } from "./lib/layout.js";
+import { normalizeLayout, LAYOUT_OPTIONS } from "./lib/layout.js";
 import { initScrubber } from "./dashboard-scrubber.js";
 import { initRail } from "./dashboard-rail.js";
 import { initHover } from "./dashboard-hover.js";
+import { tileSpec, tileGradient } from "./lib/tile.js";
 import { sheetMaxHeight } from "./lib/sheet.js";
 import { flowNoteVisible } from "./lib/flow.js";
 import { getSettings, setSettings } from "./lib/settings.js";
@@ -18,6 +19,11 @@ import { initStrip } from "./dashboard-strip.js";
 import { initCursor } from "./dashboard-cursor.js";
 import { initBackup } from "./dashboard-backup.js";
 import { initDiag } from "./dashboard-diag.js";
+import { initHealth } from "./dashboard-health.js";
+import { normalizeView, pressedFor, listChipVisible, VIEW_BUTTONS } from "./lib/views.js";
+import { initPurge } from "./dashboard-purge.js";
+import { sourceFilter, sourceLabel, normalizeSource, maskAll, isMasked, realUrl } from "./lib/view.js";
+import { enterDemo, exitDemo, sanitizeDemo, planSamples, newestId, NO_DEMO } from "./lib/demo.js";
 
 const $ = (id) => document.getElementById(id);
 const reduceMotion = () => matchMedia("(prefers-reduced-motion: reduce)").matches;
@@ -26,6 +32,7 @@ const POLL_MS = 3000;
 
 const state = {
   nodes: [], all: [], pos: new Map(), found: new Set(), byId: new Map(), layout: null, sig: "", total: 0,
+  raw: [], visible: [], rawById: new Map(), source: "all", hide: false, demo: NO_DEMO,
   selectedId: null, view: "strip", scale: 1, tx: 0, ty: 0, fitted: false,
 };
 
@@ -74,8 +81,13 @@ function timeShort(t) {
   return new Date(t).toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
 }
 function openPage(id) {
-  const n = state.byId.get(id);
+  const n = state.rawById.get(id); // the real address, even when "Hide my data" masks it on screen
   if (n) chrome.tabs.create({ url: n.url });
+}
+// Screenshots of masked ("Hide my data") nodes are never loaded.
+async function shotFor(id) {
+  const n = state.rawById.get(id);
+  return n && isMasked(n, state.hide) ? null : getShot(id);
 }
 
 // ---------- thumbnails: lazy, object URLs revoked when off-screen ----------
@@ -89,7 +101,7 @@ function unloadThumb(id, img) {
 }
 async function loadThumb(id, img) {
   if (thumbUrls.has(id)) return;
-  const blob = await getShot(id);
+  const blob = await shotFor(id);
   if (!blob || !img.isConnected || img.dataset.vis !== "1" || thumbUrls.has(id)) return;
   const u = URL.createObjectURL(blob);
   thumbUrls.set(id, u);
@@ -107,6 +119,19 @@ function resetThumbs() {
       else { img.dataset.vis = "0"; unloadThumb(id, img); }
     }
   }, { root: $("viewport"), rootMargin: "300px" });
+}
+
+// Letter-and-hostname tile for a page without a screenshot (same look as the Strip).
+function makeTile(url, mini = false) {
+  const t = tileSpec(url);
+  const d = document.createElement("div");
+  d.className = "tile" + (mini ? " mini" : " thumb");
+  d.style.background = tileGradient(t);
+  d.setAttribute("aria-hidden", "true");
+  const l = document.createElement("span"); l.className = "tl"; l.textContent = t.letter;
+  const h = document.createElement("span"); h.className = "th"; h.textContent = t.host;
+  d.append(l, h);
+  return d;
 }
 
 // ---------- tree rendering ----------
@@ -169,9 +194,9 @@ function renderTree() {
       card.append(b);
     }
     if (state.found.has(n.id)) card.classList.add("found");
-    card.append(img, title, meta);
+    card.append(n.hasShot ? img : makeTile(n.url), title, meta);
     frag.append(card);
-    io.observe(img);
+    if (n.hasShot) io.observe(img);
   }
   cards.append(frag);
   markSelected();
@@ -208,7 +233,10 @@ function renderList() {
     const s = document.createElement("div");
     s.className = "s";
     s.textContent = `${new Date(n.time).toLocaleString()} · ${domainOf(n.url)}`;
-    li.append(t, s);
+    const txt = document.createElement("div");
+    txt.className = "txt";
+    txt.append(t, s);
+    li.append(makeTile(n.url, true), txt);
     ul.append(li);
   }
   markSelected();
@@ -235,7 +263,7 @@ async function showDetail() {
   $("dSnippet").textContent = n.snippet || "(no text captured)";
   $("dShot").textContent = "shot: " + (n.shotStatus || "no status (recorded before diagnostics)");
   if (n.hasShot) {
-    const blob = await getShot(n.id);
+    const blob = await shotFor(n.id);
     if (blob && state.selectedId === n.id) {
       detailUrl = URL.createObjectURL(blob);
       img.src = detailUrl;
@@ -364,7 +392,6 @@ function showFx(on) {
   $("fxToggle").setAttribute("aria-pressed", String(on));
   $("fxToggle").textContent = on ? "Effects: ON" : "Effects: OFF";
 }
-const VIEWS = ["strip", "tree", "list"];
 function setView(v, persist = true) {
   if (v === "strip" && !strip) v = "tree";
   state.view = v;
@@ -375,24 +402,29 @@ function setView(v, persist = true) {
   $("treeTools").hidden = v !== "tree";
   $("fxToggle").hidden = v !== "strip";
   $("layoutWrap").hidden = v !== "strip";
-  $("viewStrip").setAttribute("aria-pressed", String(v === "strip"));
-  $("viewTree").setAttribute("aria-pressed", String(v === "tree"));
-  $("viewList").setAttribute("aria-pressed", String(v === "list"));
+  const pressed = pressedFor(v); // no icon is highlighted while the List view is open
+  for (const b of VIEW_BUTTONS) $(b.id).setAttribute("aria-pressed", String(pressed[b.id]));
+  $("listChip").hidden = !listChipVisible(v);
   if (v === "tree" && !state.fitted && state.layout) { fit(false); state.fitted = true; }
   if (v === "list") renderList();
   if (strip) { if (v === "strip") strip.redraw(); else strip.release(); }
 }
 function savedView() {
-  try { const v = localStorage.getItem("ttw.view"); return VIEWS.includes(v) ? v : "strip"; } catch { return "strip"; }
+  try { const v = localStorage.getItem("ttw.view"); return normalizeView(v); } catch { return "strip"; }
 }
 
 // ---------- data load + auto-refresh (poll while visible; render only on change) ----------
 async function refresh(force = false) {
-  const all = await getAllNodes();
+  const raw = await getAllNodes();
+  const visible = sourceFilter(raw, state.source); // Source filter: applies to every view, the rail, counts, search and compare
+  const all = maskAll(visible, state.hide); // "Hide my data": masked copies feed everything that is drawn
   const shown = limitNodes(all);
-  const sig = signature(shown) + "/" + all.length;
+  const sig = signature(shown) + "/" + all.length + "/" + state.source + "/" + state.hide + "/" + raw.length;
   if (!force && sig === state.sig) return;
   state.sig = sig;
+  state.raw = raw;
+  state.visible = visible;
+  state.rawById = new Map(visible.map((n) => [n.id, n]));
   state.total = all.length;
   state.nodes = shown;
   state.all = all;
@@ -401,7 +433,8 @@ async function refresh(force = false) {
   if (state.selectedId && !state.byId.has(state.selectedId)) state.selectedId = null;
   renderTree();
   updateStripData();
-  $("welcome").hidden = all.length > 0;
+  $("welcome").hidden = raw.length > 0;
+  showSourceChip();
   if (state.view === "list") renderList();
   if (!state.fitted && state.view === "tree") { fit(false); state.fitted = true; }
   showDetail();
@@ -438,11 +471,11 @@ function initCleanup() {
   $("deleteNode").addEventListener("click", async () => {
     const n = state.byId.get(state.selectedId);
     if (!n) return;
-    const kids = state.all.filter((x) => x.parentId === n.id).length;
+    const kids = state.raw.filter((x) => x.parentId === n.id).length;
     const ok = confirm(`Delete this page from your archive?\n\n${n.title || n.url}\n\nIts screenshot and search vector are removed too.${kids ? ` The ${kids} page${kids === 1 ? "" : "s"} that followed it will be attached to its parent.` : ""}\nThis cannot be undone.`);
     if (!ok) return;
     try {
-      await applyDelete(planDelete(state.all, n.id));
+      await applyDelete(planDelete(state.raw, n.id));
       state.selectedId = null;
       setFound(new Set());
       $("searchResults").hidden = true; // results may list the deleted page
@@ -508,6 +541,68 @@ function initDataTools() {
   });
 }
 
+// ---------- Source filter, Hide my data, demo mode ----------
+function showSourceChip() {
+  $("sourceSel").value = state.source;
+  const c = $("sourceChip");
+  const label = sourceLabel(state.source);
+  c.hidden = !label; // an empty chip is never shown
+  c.textContent = label ? `${label} (${state.visible.length || "none yet"})` : "";
+  const on = state.hide;
+  $("hideBtn").setAttribute("aria-pressed", String(on));
+  $("hideBtn").textContent = "Hide my data: " + (on ? "ON" : "OFF");
+  $("exitDemoTop").hidden = $("exitDemo").hidden = !state.demo.active;
+  $("prepareDemo").textContent = state.demo.active ? "Prepare demo again" : "Prepare demo";
+}
+
+async function applyView() {
+  $("searchResults").hidden = true; // results may list pages that are now filtered or masked
+  setFound(new Set());
+  state.sig = "";
+  await refresh(true);
+  setView(state.view, false);
+}
+const saveLocal = (o) => { try { chrome.storage.local.set(o); } catch {} };
+
+function initViewControls() {
+  $("sourceSel").addEventListener("change", () => { state.source = normalizeSource($("sourceSel").value); saveLocal({ source: state.source }); applyView().catch((e) => reportError("view", e)); });
+  $("hideBtn").addEventListener("click", () => { state.hide = !state.hide; saveLocal({ hideMine: state.hide }); applyView().catch((e) => reportError("view", e)); });
+  const setLayoutUi = (v) => { $("layoutSel").value = v; $("layoutSel").dispatchEvent(new Event("change")); };
+
+  const prepare = async () => {
+    const msg = (t) => { $("dataMsg").textContent = t; };
+    try {
+      const t = enterDemo(state.demo, { source: state.source, layout: $("layoutSel").value });
+      const plan = planSamples(await getAllNodes(), Date.now());
+      await deleteSampleNodes(); // only nodes flagged sample; your own pages are never touched
+      await addNodesBulk(plan.add);
+      state.demo = t.demo;
+      state.source = t.apply.source;
+      saveLocal({ demo: state.demo, source: state.source });
+      setLayoutUi(t.apply.layout);
+      await applyView();
+      const id = newestId(plan.add);
+      if (id) { select(id); if (strip) strip.travelTo(id); }
+      const dr = $("settingsDrawer");
+      if (!dr.hidden) $("drawerClose").click();
+      msg("Demo ready: fresh SAMPLE pages, Source = Sample, Layout = Flow. Your own pages are untouched.");
+    } catch (e) { reportError("demo", e); }
+  };
+  const leave = async () => {
+    try {
+      const x = exitDemo(state.demo);
+      state.demo = x.demo;
+      saveLocal({ demo: NO_DEMO });
+      if (x.apply) { state.source = x.apply.source; saveLocal({ source: state.source }); setLayoutUi(x.apply.layout); }
+      await applyView();
+    } catch (e) { reportError("demo", e); }
+  };
+  $("prepareDemo").addEventListener("click", prepare);
+  $("welcomePrepare").addEventListener("click", prepare);
+  $("exitDemo").addEventListener("click", leave);
+  $("exitDemoTop").addEventListener("click", leave);
+}
+
 // First look: once per browser session, sweep from the oldest to the newest page (calm, any input skips it).
 async function maybeIntro() {
   if (!strip || state.view !== "strip") return;
@@ -563,25 +658,33 @@ async function main() {
   initViewport();
   $("viewStrip").addEventListener("click", () => setView("strip"));
   $("viewTree").addEventListener("click", () => setView("tree"));
-  $("viewList").addEventListener("click", () => setView("list"));
+  $("listChip").addEventListener("click", () => setView("strip"));
+  $("openList").addEventListener("click", () => { setView("list"); if (!$("settingsDrawer").hidden) $("drawerClose").click(); });
   initDataTools();
   initCleanup();
   initBackup({ refresh, report: (m) => reportError("backup", m) });
   initDiag({ getCount: () => state.total });
   compare = initCompare({
     getById: () => state.byId,
-    getShot,
-    openUrl: (url) => chrome.tabs.create({ url }),
+    getShot: shotFor,
+    openUrl: (url) => { const u = realUrl(url, state.rawById); if (u) chrome.tabs.create({ url: u }); },
     onChange: () => { if (strip) strip.redraw(); },
   });
   let fxOn = true, layout = "flow";
   try {
-    const st = await chrome.storage.local.get({ effects: true, stripLayout: "flow" });
+    const st = await chrome.storage.local.get({ effects: true, stripLayout: "flow", source: "all", hideMine: false, demo: null });
+    state.source = normalizeSource(st.source);
+    state.hide = st.hideMine === true;
+    state.demo = sanitizeDemo(st.demo);
     fxOn = st.effects !== false;
     layout = normalizeLayout(st.stripLayout);
+    if (st.stripLayout !== layout) chrome.storage.local.set({ stripLayout: layout }); // a saved "line" becomes "flow"
   } catch {}
   showFx(fxOn);
   $("layoutSel").value = layout;
+  const layoutTip = () => { const o = LAYOUT_OPTIONS.find((x) => x.id === $("layoutSel").value); $("layoutSel").title = o ? o.tip : ""; };
+  layoutTip();
+  $("layoutSel").addEventListener("change", layoutTip);
   $("bcBack").addEventListener("click", () => { if (strip) strip.goToIndex(Number($("branchChip").dataset.fork), false); });
   $("layoutSel").addEventListener("change", () => {
     const v = normalizeLayout($("layoutSel").value);
@@ -589,9 +692,18 @@ async function main() {
     updateFlowNote();
     try { chrome.storage.local.set({ stripLayout: v }); } catch {}
   });
+  initViewControls();
+  initHealth();
+  initPurge({ afterPurge: async (counts) => {
+    state.selectedId = null;
+    setFound(new Set());
+    $("searchResults").hidden = true;
+    await refresh(true); // all views, rail, scrubber, counts
+    return counts;
+  } });
   scrub = initScrubber({ goToIndex: (i, instant) => { if (strip) strip.goToIndex(i, instant); } });
   rail = initRail({ goToIndex: (i, instant) => { if (strip) strip.goToIndex(i, instant); } });
-  hover = initHover({ stage: document.querySelector(".stripStage"), getNode: (id) => state.byId.get(id), getShot, openPage });
+  hover = initHover({ stage: document.querySelector(".stripStage"), getNode: (id) => state.byId.get(id), getShot: shotFor, openPage });
   $("fxToggle").addEventListener("click", () => {
     const next = $("fxToggle").getAttribute("aria-pressed") !== "true";
     showFx(next);
@@ -602,7 +714,7 @@ async function main() {
   try {
     strip = initStrip({
       canvas: $("stripCanvas"),
-      getShot,
+      getShot: shotFor,
       getTheme: () => state.effTheme,
       getMarks: () => {
         const p = compare && compare.pair();
@@ -621,7 +733,8 @@ async function main() {
   } catch (e) { console.warn("Strip init failed", e); strip = null; }
   initCursor({ isOverCard: (e) => !!(strip && state.view === "strip" && e.target === $("stripCanvas") && strip.hitTest(e.clientX, e.clientY)) });
   search = await initSearch({
-    getAllNodes: () => state.all,
+    getAllNodes: () => state.visible, // real (unmasked) text so ranking is unchanged; results are masked when shown
+    mask: (n) => (state.hide ? maskAll([n], true)[0] : n),
     setFound,
     onPick: (id) => {
       select(id);

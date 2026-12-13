@@ -17,10 +17,10 @@ Setup: open `chrome://extensions`, load unpacked, reload the extension after eac
 
 ## B. Views and search (use Load sample data)
 10. [ ] Settings > Demo data > **Load sample data**. **Expected:** pages labelled SAMPLE appear in the Strip.
-11. [ ] Scroll the Strip, drag the timeline bar, press Oldest/Newest, switch Layout through Flow, Line, Arc, Loop. **Expected:** no errors; Arc looks like a bowl; the focus card changes.
+11. [ ] Scroll the Strip, drag the timeline bar, press Oldest/Newest, switch Layout through Flow, Arc, Loop (there is no Line any more; Flow with no branches looks like a line). **Expected:** no errors; Arc looks like a bowl; the focus card changes.
 12. [ ] In Flow, move to a branch (Up/Down at a fork). **Expected:** a "Branch from ..." chip and a Back to trunk button.
 13. [ ] Search `the book I looked at two months ago`. **Expected:** a chip (AI or Keyword), "relevance (relative)" on results, and The Glass Orchard (SAMPLE) in the top 3. Click it: the view jumps to it.
-14. [ ] Switch to Tree, then List, then back to Strip. **Expected:** the selected page stays selected in each; Tree and List say "Showing the latest 300 of N" only when there are more than 300.
+14. [ ] Switch to Tree (tree icon), then open List from Settings > Views, then back to Strip (infinity icon or the List view chip). **Expected:** the selected page stays selected in each; Tree and List say "Showing the latest 300 of N" only when there are more than 300.
 15. [ ] Select a page, press **Compare**, click a second page (try from Strip, then Tree, then List). **Expected:** side-by-side title, URL, time, screenshot or "No screenshot", snippet with changed words highlighted; **Open both** opens two tabs.
 16. [ ] Delete one sample page from the detail panel (confirm). **Expected:** it disappears in all three views and from search; its followers attach to its parent.
 17. [ ] Settings > **Remove sample data**; with no data the welcome panel (3 steps) shows. **Expected:** clear empty state; no errors in the console.
@@ -39,3 +39,27 @@ Setup: open `chrome://extensions`, load unpacked, reload the extension after eac
 26. [ ] Settings > Diagnostics > **Copy diagnostics**, paste into a text editor. **Expected:** up to 50 lines, no URLs, no page text, no keys.
 27. [ ] Open the browser console on the dashboard and run `Promise.reject(new Error("test"))`. **Expected:** a toast appears and a line appears in Diagnostics.
 28. [ ] Settings > Demo data > **Import from Chrome history**. **Expected:** Chrome asks for the history permission only now; refusing shows "Import cancelled" and reads nothing.
+
+## E. Build 2: health check, source filter, demo mode, hide my data
+29. [ ] Settings > **Health check** > Run health check. **Expected:** rows for permissions, service worker, IndexedDB, chrome.storage, content script, AI provider, screenshot permission, saved pages, search vectors, storage estimate and versions, each PASS, FAIL or SKIP with a "Fix:" line for non-PASS rows. "Live screenshot" is always SKIP.
+30. [ ] With another ordinary web tab open and recently used, run it again. **Expected:** Content script PASS. Open a tab that was loaded before you reloaded the extension and make it the most recent: **Expected:** FAIL with "Reload that tab".
+31. [ ] Stop Ollama and run it. **Expected:** AI provider FAIL with the same message as Test connection; everything else unaffected. Check no leftover record: running it twice gives the same page counts.
+32. [ ] Press **Copy health report** and paste into a text editor. **Expected:** plain text, no addresses, no keys.
+33. [ ] Header **Source**: pick Sample, then Mine, then All with both real and sample pages present. **Expected:** Strip, Tree, List, month rail, timeline, counts and the "Showing the latest ..." notes follow the choice; a chip says "Showing only SAMPLE pages (n)" or "... my pages (n)" when not All; the choice survives reloading the dashboard.
+34. [ ] With Source = Sample search for `glass orchard`, then with Source = Mine. **Expected:** only pages from that source appear in results (AI and Keyword modes). Pin two pages in Compare, change Source so one disappears: the pin clears without errors.
+35. [ ] **Prepare demo** from the welcome panel and from the drawer. **Expected:** fresh SAMPLE pages (no duplicates if you press it twice), Source = Sample, Layout = Flow, the newest sample page focused, the drawer closes, an **Exit demo** button appears in the header. Your own pages still exist (switch Source to Mine to see them).
+36. [ ] Set Source = Mine and Layout = Arc first, then Prepare demo, then **Exit demo**. **Expected:** Source = Mine and Layout = Arc again; sample data stays until you press Remove sample data.
+37. [ ] Toggle **Hide my data** ON with real pages present. **Expected:** the button reads "Hide my data: ON" in red; in Strip (canvas text and cards), hover card, Tree, List, detail panel, Compare and search results, your pages show "Hidden page", no address, no snippet, no screenshot; SAMPLE pages look normal. Opening a page (Enter / double-click / Open) still opens the real address. It stays ON after a reload.
+
+## F. Build 2b: delete pages recorded before a chosen time
+38. [ ] Settings > **Data: delete pages recorded before...**. **Expected:** the time box shows today at 12:00 (your local time), "Include sample data" is off, and the box shows how many pages, screenshots and vectors would go, the oldest and newest time, and how many pages remain. The delete button is disabled.
+39. [ ] Change the time and tick/untick "Include sample data". **Expected:** the preview updates each time; sample pages are counted only when ticked. Set the time to exactly the time of a known page (copy it from the detail panel, to the minute): **Expected:** a page at that minute is kept when its seconds are not before the cutoff.
+40. [ ] Press **Export backup first**. **Expected:** a JSON file downloads (the same export as in Storage and backup).
+41. [ ] Type `delete` (lower case), then `DELETE`. **Expected:** the button stays disabled until exactly DELETE is typed, and stays disabled when the preview says nothing to delete.
+42. [ ] Confirm on a small test range (use sample data or an export-backed-up profile). **Expected:** a toast with the counts; Strip, Tree, List, month rail, timeline and counts update; the deleted pages no longer appear in search; pages that followed a deleted page are attached to the nearest remaining ancestor; settings, exclude list and API key are unchanged; no page at or after the cutoff is lost. Restore with Import backup to confirm the backup works.
+
+## G. Build 4: header and view navigation
+43. [ ] Look at the header. **Expected:** two icon buttons (infinity, tree) instead of words; no "List view" button; the Layout list shows only Flow, Arc, Loop. Hover Flow in the list or on the select: "Flow: a time line that branches into arcs".
+44. [ ] Hover each icon, then Tab to it with the keyboard. **Expected:** the full name appears instantly in a small tooltip ("Strip view: your browsing as a time ribbon", "Tree view: your pages as a branching tree"); Enter activates; the active icon is highlighted.
+45. [ ] Settings > Views > **Open List view**. **Expected:** the List view opens, the drawer closes, no icon is highlighted, and a "List view x" chip shows in the header. Click the chip: back to the Strip and the chip disappears completely (no leftover bar).
+46. [ ] In the browser console run `chrome.storage.local.set({stripLayout:"line"})`, reload the dashboard. **Expected:** Layout shows Flow.

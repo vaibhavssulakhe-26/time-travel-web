@@ -258,3 +258,8 @@ chrome.runtime.onStartup.addListener(() => { refreshBadge(); kickIndexer().catch
 // Never fail silently: unexpected errors are written to the diagnostics log (no URLs, no keys).
 self.addEventListener("unhandledrejection", (ev) => logEvent("rejection", errText(ev.reason)));
 self.addEventListener("error", (ev) => logEvent("error", errText(ev.error || ev.message)));
+
+// Health check ping from the dashboard (answers only to this extension's own pages).
+chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
+  if (msg && msg.type === "ttw-ping" && sender.id === chrome.runtime.id) sendResponse({ ok: true, at: Date.now() });
+});

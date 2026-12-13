@@ -46,7 +46,7 @@ function renderResults(results) {
   box.textContent = "";
   lastResults = results;
   for (const r of results) {
-    const n = r.node;
+    const n = api.mask ? api.mask(r.node) : r.node;
     const row = document.createElement("button");
     row.type = "button";
     row.className = "result";

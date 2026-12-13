@@ -237,5 +237,6 @@ test("branch chip info and the drawn-branch selection (at most 6, nearest first,
 test("Flow is the default layout; saved choices are kept", () => {
   assert.equal(DEFAULT_LAYOUT, "flow");
   assert.equal(normalizeLayout(undefined), "flow");
-  for (const m of ["line", "arc", "loop", "flow"]) assert.equal(normalizeLayout(m), m);
+  for (const m of ["arc", "loop", "flow"]) assert.equal(normalizeLayout(m), m);
+  assert.equal(normalizeLayout("line"), "flow"); // Build 4: Line is merged into Flow
 });

@@ -49,6 +49,7 @@
   }
 
   chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
+    if (msg && msg.type === "ttw-ping") { sendResponse({ ok: true }); return; } // health check: reads nothing
     if (!msg || msg.type !== "ttw-collect") return;
     sendResponse({
       url: location.href,

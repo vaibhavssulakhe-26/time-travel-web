@@ -20,7 +20,8 @@ import { tileSpec } from "./lib/tile.js";
 import { hoverTarget } from "./lib/hover.js";
 import { buildFlow, flowGeometry, flowFit, focusWorld, laneStep, branchInfo, drawnBranches, geometryPoints } from "./lib/flow.js";
 import { composeOpen, isOpenMode, LEADER_MAX } from "./lib/compose.js";
-import { endFade, taperScale } from "./lib/ribbon.js";
+import { endFade, taperScale, sideFade } from "./lib/ribbon.js";
+import { forkIndexes, hookStrength } from "./lib/hooks.js";
 import { wheelAmount, wheelSteps, dragView, releaseVelocity } from "./lib/input.js";
 
 const R = 1, SEGMENTS = 360, DIST = 4.2;
@@ -368,6 +369,7 @@ export function initStrip({ canvas, getShot, getTheme, getMarks, onSelect, onOpe
     // date ticks only where the day changes, at most ~6 labels, only for nodes on screen
     const onScreen = (i) => { if (proj[i].off) return false; const q = proj[i].p; return q.x > 8 && q.x < W - 8 && q.y > 8 && q.y < RH - 8; };
     const tickSet = new Set(dateTickIndices(nodes.map((x) => x.time), { max: 6, visible: onScreen }));
+    const forkSet = forkIndexes(nodes);
     const focused = document.activeElement === canvas;
     const frame = [];
     const dots = [];
@@ -428,9 +430,10 @@ export function initStrip({ canvas, getShot, getTheme, getMarks, onSelect, onOpe
       } else if (e.kind === "t") {
         const sc = Math.min(e.a.p.scale, e.b.p.scale) / cam.focusScale;
         const mx = (e.a.p.x + e.b.p.x) / 2, my = (e.a.p.y + e.b.p.y) / 2 - 40 * Math.max(0.3, sc);
-        ctx.globalAlpha = depthFade(e.depth, R, W_HALF);
+        const hs = hookStrength({ a: e.a.i, b: e.b.i, focusIdx, forks: forkSet }); // full near the focus and at forks, faint elsewhere
+        ctx.globalAlpha = depthFade(e.depth, R, W_HALF) * hs;
         ctx.beginPath(); ctx.moveTo(e.a.p.x, e.a.p.y); ctx.quadraticCurveTo(mx, my, e.b.p.x, e.b.p.y);
-        if (dark) { ctx.strokeStyle = "rgba(255,159,46,0.18)"; ctx.lineWidth = 7 * Math.max(0.4, sc); ctx.stroke(); }
+        if (dark && hs >= 1) { ctx.strokeStyle = "rgba(255,159,46,0.18)"; ctx.lineWidth = 7 * Math.max(0.4, sc); ctx.stroke(); }
         ctx.strokeStyle = col.thread; ctx.lineWidth = 2.2 * Math.max(0.5, sc); ctx.stroke();
       } else if (e.kind === "p") {
         const r = e.pa.size * (0.8 + 0.4 * clamp(e.p.scale / cam.focusScale, 0.3, 1.4));
@@ -463,8 +466,15 @@ export function initStrip({ canvas, getShot, getTheme, getMarks, onSelect, onOpe
       const fade = (x0, y0, x1, y1, rx, ry, rw, rh) => { const gr = ctx.createLinearGradient(x0, y0, x1, y1); gr.addColorStop(0, "rgba(0,0,0,0)"); gr.addColorStop(1, "rgba(0,0,0,1)"); ctx.fillStyle = gr; ctx.fillRect(rx, ry, rw, rh); };
       fade(0, RH - fb, 0, RH, 0, RH - fb, W, H - RH + fb);
       fade(0, ft, 0, 0, 0, 0, W, ft);
-      fade(fs, 0, 0, 0, 0, 0, fs, H);
-      fade(W - fs, 0, W, 0, W - fs, 0, fs, H);
+      if (mode === "loop") { // Loop: unchanged
+        fade(fs, 0, 0, 0, 0, 0, fs, H);
+        fade(W - fs, 0, W, 0, W - fs, 0, fs, H);
+      } else { // Line, Arc, Flow: eased fade over 6% of the width, so the trunk is never cut flat
+        const sf = sideFade(W);
+        const eased = (x0, x1) => { const gr = ctx.createLinearGradient(x0, 0, x1, 0); for (const [p, a] of sf.stops) gr.addColorStop(p, `rgba(0,0,0,${a})`); ctx.fillStyle = gr; };
+        eased(0, sf.width); ctx.fillRect(0, 0, sf.width, H);
+        eased(W, W - sf.width); ctx.fillRect(W - sf.width, 0, sf.width, H);
+      }
       ctx.restore();
     }
     ctx = mainCtx;
