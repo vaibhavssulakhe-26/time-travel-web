@@ -8,23 +8,123 @@
 </head>
 <body>
   <header>
-    <h1>Time-Travel Web</h1>
-    <button type="button" id="pause" class="pause" aria-pressed="true">Recording: ON</button>
+    <h1>Time-Travel Web <span class="sub-title">archive</span></h1>
+    <div class="tools">
+      <div class="seg" role="group" aria-label="View">
+        <button type="button" id="viewTree" aria-pressed="true">Tree</button>
+        <button type="button" id="viewList" aria-pressed="false">List view</button>
+      </div>
+      <span id="treeTools">
+        <button type="button" id="zoomOut" title="Zoom out" aria-label="Zoom out">−</button>
+        <button type="button" id="zoomIn" title="Zoom in" aria-label="Zoom in">+</button>
+        <button type="button" id="fit">Fit</button>
+      </span>
+      <button type="button" id="theme" title="Switch theme" aria-label="Switch theme">☾</button>
+      <button type="button" id="pause" class="pause" aria-pressed="true">Recording: ON</button>
+    </div>
   </header>
 
-  <section id="privacy">
-    <h2>Exclude list</h2>
+  <main>
+    <section id="treeView">
+      <div id="viewport" tabindex="0" aria-label="Browsing tree. Drag to pan, scroll to zoom.">
+        <div id="world">
+          <svg id="edges" xmlns="http://www.w3.org/2000/svg"></svg>
+          <div id="cards"></div>
+        </div>
+        <p id="empty" class="empty" hidden>No pages recorded yet. Browse a few normal pages and they will appear here.</p>
+        <p id="limitNote" class="note" hidden></p>
+      </div>
+    </section>
+
+    <section id="listView" hidden>
+      <ul id="list"></ul>
+    </section>
+
+    <aside id="detail" aria-live="polite">
+      <div id="pinChip" class="pinchip" hidden>
+        <span class="pinlabel">Compare A:</span>
+        <span id="pinTitle"></span>
+        <button type="button" id="pinClear" aria-label="Clear pinned page A" title="Clear pin">x</button>
+      </div>
+      <p id="detailEmpty" class="hint">Select a card to see details.</p>
+      <div id="detailBody" hidden>
+        <img id="detailShot" alt="" hidden>
+        <h2 id="dTitle"></h2>
+        <dl>
+          <dt>URL</dt><dd id="dUrl"></dd>
+          <dt>Source</dt><dd id="dSource"></dd>
+          <dt>Visited</dt><dd id="dTime"></dd>
+          <dt>Parent</dt><dd id="dParent"></dd>
+          <dt>Snippet</dt><dd id="dSnippet"></dd>
+          <dt>Screenshot</dt><dd id="dShot" class="mono"></dd>
+        </dl>
+        <button type="button" id="openPage">Open page</button>
+        <button type="button" id="compareBtn">Compare</button>
+        <p id="compareHint" class="hint" hidden></p>
+      </div>
+    </aside>
+  </main>
+
+  <details id="privacy">
+    <summary>Privacy: exclude list</summary>
     <p class="hint">Skipped by default: banking, email, health, password/login pages. Add your own below, one per line (e.g. <code>example.com</code> or <code>example.com/private</code>). Incognito is never recorded.</p>
     <textarea id="exclude" rows="4" spellcheck="false"></textarea>
     <button id="saveExclude" type="button">Save list</button>
     <span id="saved" class="hint"></span>
-  </section>
+  </details>
 
-  <section>
-    <h2>Recorded pages <span id="count" class="hint"></span></h2>
-    <p class="hint">Stage 1 placeholder: a plain list. The tree comes in Stage 2.</p>
-    <ul id="nodes"></ul>
-    <p id="empty" class="hint" hidden>No pages recorded yet. Browse a few normal pages, then reload this tab.</p>
+  <details id="dataTools">
+    <summary>Demo data: import and sample</summary>
+    <p class="hint">Import adds titles and URLs only (no screenshots, no text) from the last 30 days of Chrome history (max 300), skipping the exclude list. Sample data is invented, fake pages for demos and is always labelled SAMPLE.</p>
+    <button type="button" id="importHistory">Import from Chrome history</button>
+    <button type="button" id="loadSample">Load sample data</button>
+    <button type="button" id="removeSample">Remove sample data</button>
+    <span id="dataMsg" class="hint"></span>
+  </details>
+
+  <details id="aiSettings">
+    <summary>AI search settings</summary>
+    <fieldset>
+      <label><input type="radio" name="prov" id="provOllama" checked> Local Ollama (default; model nomic-embed-text; nothing leaves this computer)</label><br>
+      <label><input type="radio" name="prov" id="provApi"> Own API key (OpenAI-compatible)</label>
+      <p class="warn">Page titles and text snippets are sent to this provider.</p>
+      <div id="apiFields" hidden>
+        <label>Base URL <input type="url" id="apiBase" placeholder="https://your-provider.example/v1" autocomplete="off" spellcheck="false"></label>
+        <label>Model <input type="text" id="apiModel" placeholder="embedding model name" autocomplete="off" spellcheck="false"></label>
+        <label>API key <input type="password" id="apiKey" autocomplete="off" spellcheck="false"></label>
+        <button type="button" id="clearKey" hidden>Remove saved key</button>
+        <p class="hint">The key is stored only in this browser's extension storage (chrome.storage.local), is shown masked, and is never logged or exported. Changing provider or model re-indexes your pages.</p>
+      </div>
+      <button type="button" id="saveAi">Save AI settings</button>
+      <span id="aiMsg" class="hint"></span>
+    </fieldset>
+  </details>
+
+  <footer id="searchSlot" aria-label="AI search">
+    <div id="searchResults" hidden></div>
+    <div class="searchRow">
+      <input id="q" type="search" placeholder="Ask your history, e.g. the book I looked at two months ago" autocomplete="off">
+      <button id="qGo" type="button">Search</button>
+    </div>
+    <div class="searchMeta"><span id="searchStatus"></span><span id="indexStatus"></span></div>
+  </footer>
+
+  <section id="compare" role="dialog" aria-modal="false" aria-labelledby="cmpHead" hidden>
+    <div class="cmpbar">
+      <h2 id="cmpHead">Compare two pages</h2>
+      <span class="cmpbtns">
+        <button type="button" id="cmpSwap">Swap</button>
+        <button type="button" id="cmpOpen">Open both in new tabs</button>
+        <button type="button" id="cmpClose">Close (Esc)</button>
+      </span>
+    </div>
+    <div class="cmpbody">
+      <div class="cmpcols">
+        <article class="cmpcol" id="cmpA" aria-label="Page A"></article>
+        <article class="cmpcol" id="cmpB" aria-label="Page B"></article>
+      </div>
+      <div class="cmpmid" id="cmpMid"></div>
+    </div>
   </section>
 
   <script type="module" src="dashboard.js"></script>
