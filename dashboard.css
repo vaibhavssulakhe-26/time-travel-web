@@ -296,3 +296,11 @@ h1 .amber { color: var(--amber); }
 /* Flow: hint when there are no branches yet (top left, to the right of the month rail) */
 .stripStage .flownote { left: 100px; top: 64px; bottom: auto; max-width: 46%; opacity: .8; pointer-events: none; }
 @media (max-width: 899px) { .stripStage .flownote { left: 10px; } }
+.hint.ok { color: var(--ink); }
+.cmpcol mark.dif { background: color-mix(in srgb, var(--accent) 30%, transparent); color: inherit; border-radius: 3px; padding: 0 1px; }
+
+.welcome .steps { margin: 6px 0 6px 20px; padding: 0; max-width: 72ch; font-size: 14px; }
+.welcome .steps li { margin: 5px 0; }
+.toast { position: fixed; left: 50%; bottom: 84px; transform: translateX(-50%); max-width: min(640px, 92vw); padding: 10px 16px; border-radius: 10px; background: var(--panel); color: var(--ink); border: 1px solid var(--accent); box-shadow: 0 6px 24px rgba(0,0,0,.35); font-size: 13px; z-index: 50; }
+.toast[hidden] { display: none; }
+.diagText { max-height: 180px; overflow: auto; font-size: 11px; white-space: pre-wrap; overflow-wrap: anywhere; background: var(--card); border: 1px solid var(--card-border); padding: 6px; border-radius: 6px; }

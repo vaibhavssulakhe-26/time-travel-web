@@ -1,4 +1,5 @@
 // Compare panel UI. Pure logic lives in lib/compare.js.
+import { wordDiff } from "./lib/worddiff.js";
 import { branchPaths, timeGap, sameDomain, domainOf, compareKeywords, pathEdges } from "./lib/compare.js";
 
 const $ = (id) => document.getElementById(id);
@@ -61,7 +62,7 @@ export function initCompare({ getById, getShot, openUrl, onChange = () => {} }) 
     }
   }
 
-  function column(root, side, n, myToken) {
+  function column(root, side, n, myToken, segs) {
     root.textContent = "";
     root.className = "cmpcol " + side;
     const head = el("div", "side", side === "a" ? "A" : "B");
@@ -89,8 +90,15 @@ export function initCompare({ getById, getShot, openUrl, onChange = () => {} }) 
       el("h3", null, label(n)),
       el("div", "u", n ? n.url : ""),
       el("div", "t", n ? new Date(n.time).toLocaleString() : ""),
-      el("p", "sn", (n && n.snippet) || "(no text captured)"),
     );
+    const sn = el("p", "sn");
+    if (segs && segs.length) {
+      segs.forEach((g, i) => {
+        if (i) sn.append(" ");
+        sn.append(g.changed ? el("mark", "dif", g.text) : document.createTextNode(g.text));
+      });
+    } else sn.textContent = "(no text captured)";
+    root.append(sn);
   }
 
   function chips(list, cls) {
@@ -123,8 +131,9 @@ export function initCompare({ getById, getShot, openUrl, onChange = () => {} }) 
     const a = byId.get(open.a), b = byId.get(open.b);
     token++;
     revoke();
-    column($("cmpA"), "a", a, token);
-    column($("cmpB"), "b", b, token);
+    const diff = wordDiff(a && a.snippet, b && b.snippet);
+    column($("cmpA"), "a", a, token, diff.a);
+    column($("cmpB"), "b", b, token, diff.b);
     const mid = $("cmpMid");
     mid.textContent = "";
     const gap = timeGap(a && a.time, b && b.time);

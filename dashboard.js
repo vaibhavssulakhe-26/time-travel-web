@@ -1,3 +1,4 @@
+import { reportError } from "./dashboard-errors.js";
 import { getAllNodes, getShot, addNodesBulk, deleteSampleNodes, applyDelete, countData, clearAllData } from "./lib/db.js";
 import { planDelete, countsText } from "./lib/delete.js";
 import { normalizeLayout } from "./lib/layout.js";
@@ -15,6 +16,8 @@ import { initSearch } from "./dashboard-search.js";
 import { initCompare } from "./dashboard-compare.js";
 import { initStrip } from "./dashboard-strip.js";
 import { initCursor } from "./dashboard-cursor.js";
+import { initBackup } from "./dashboard-backup.js";
+import { initDiag } from "./dashboard-diag.js";
 
 const $ = (id) => document.getElementById(id);
 const reduceMotion = () => matchMedia("(prefers-reduced-motion: reduce)").matches;
@@ -193,6 +196,9 @@ function markCompare() { if (compare) compare.refresh(); }
 function renderList() {
   const ul = $("list");
   ul.textContent = "";
+  const ln = $("listNote");
+  ln.hidden = state.total <= MAX_NODES && state.nodes.length > 0;
+  ln.textContent = state.nodes.length ? `Showing the latest ${MAX_NODES} of ${state.total} pages. Use search to find older ones.` : "No pages recorded yet.";
   for (const n of [...state.nodes].reverse()) {
     const li = document.createElement("li");
     li.dataset.id = n.id;
@@ -471,6 +477,11 @@ function initDataTools() {
   const msg = (t) => { $("dataMsg").textContent = t; };
   const doImport = async () => {
     try {
+      // "history" is an optional permission: asked for only when you press Import.
+      if (!(await chrome.permissions.contains({ permissions: ["history"] })) && !(await chrome.permissions.request({ permissions: ["history"] }))) {
+        msg("Import cancelled: Chrome history access was not granted. Nothing was read.");
+        return;
+      }
       const st = await getSettings();
       const items = await chrome.history.search({ text: "", startTime: Date.now() - 30 * 86400000, maxResults: 300 });
       const { nodes, skipped } = historyToNodes(items, await getAllNodes(), { excludeUser: st.excludeUser });
@@ -555,6 +566,8 @@ async function main() {
   $("viewList").addEventListener("click", () => setView("list"));
   initDataTools();
   initCleanup();
+  initBackup({ refresh, report: (m) => reportError("backup", m) });
+  initDiag({ getCount: () => state.total });
   compare = initCompare({
     getById: () => state.byId,
     getShot,
@@ -631,4 +644,4 @@ async function main() {
   });
   if (!document.hidden) startPolling();
 }
-main();
+main().catch((e) => reportError("startup", e));

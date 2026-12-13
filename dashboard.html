@@ -93,6 +93,7 @@
     </section>
 
     <section id="listView" hidden>
+      <p id="listNote" class="note" hidden></p>
       <ul id="list"></ul>
     </section>
 
@@ -123,15 +124,20 @@
   </main>
 
   <div id="welcome" class="welcome" role="region" aria-label="Welcome" hidden>
-    <h2>Your browsing, as a map you can travel</h2>
-    <p>Time-Travel Web quietly remembers the pages you visit in this browser, with a small screenshot and a short text snippet, and links each page to the one that led to it. Later you can scroll back through them or ask for something in plain words.</p>
-    <p><strong>Only pages you visit after installing are remembered.</strong> Everything stays on this computer. Nothing has been recorded yet, so you can try it with demo data:</p>
+    <h2>Welcome: your browsing, as a map you can travel</h2>
+    <ol class="steps">
+      <li><strong>Browse as usual.</strong> Time-Travel Web remembers the normal pages you visit after installing, with a small screenshot and a short text snippet, and links each page to the one that led to it. Banking, email, health and login pages are skipped. Everything stays in this browser. Use the Pause switch any time.</li>
+      <li><strong>Optional: turn on AI search (local, free).</strong> Install Ollama, then run <code>ollama pull nomic-embed-text</code> once. If the extension is blocked, start Ollama with <code>OLLAMA_ORIGINS=chrome-extension://*</code>. Then press Test connection in Settings &gt; AI search. Without it, search still works by keywords and time phrases.</li>
+      <li><strong>Ask or scroll.</strong> Scroll to travel through time, or type something like "the book I looked at two months ago". No pages yet? Try the demo data:</li>
+    </ol>
     <p>
       <button type="button" id="welcomeSample">Load sample data</button>
       <button type="button" id="welcomeImport">Import from Chrome history</button>
     </p>
-    <p class="hint">Sample pages are invented and always labelled SAMPLE. Imported pages hold only a title and URL and are labelled IMPORTED.</p>
+    <p class="hint">Sample pages are invented and always labelled SAMPLE. Imported pages hold only a title and URL and are labelled IMPORTED. The views stay empty until a page is recorded or you load demo data.</p>
   </div>
+
+  <div id="toast" class="toast" role="alert" aria-live="assertive" hidden></div>
 
   <div id="cursorRing" aria-hidden="true"></div>
 
@@ -162,21 +168,46 @@
     </div>
     </details>
 
+    <details id="storageBox">
+    <summary>Storage and backup</summary>
+    <p id="usageLine" class="hint">Open to see usage.</p>
+    <p id="nodeWarn" class="warn" hidden></p>
+    <p class="hint">Screenshots are capped at about 300 MB; the oldest are removed first. Pages are never deleted automatically.</p>
+    <label class="hint"><input type="checkbox" id="exportShots"> Include screenshots in the export (larger file)</label><br>
+    <button type="button" id="exportBtn">Export backup</button>
+    <button type="button" id="importBtn">Import backup</button>
+    <input type="file" id="importFile" accept="application/json,.json" hidden>
+    <span id="backupMsg" class="hint" role="status"></span>
+    <p class="hint">A backup holds your pages and basic preferences, never the API key. Import adds pages by id and keeps what you already have.</p>
+    </details>
+
+    <details id="diagBox">
+    <summary>Diagnostics</summary>
+    <p class="hint">The last 50 events. No page addresses, page text or keys are stored here.</p>
+    <pre id="diagText" class="diagText" tabindex="0">(open to load)</pre>
+    <button type="button" id="diagCopy">Copy diagnostics</button>
+    <button type="button" id="diagClear">Clear log</button>
+    <span id="diagMsg" class="hint" role="status"></span>
+    </details>
+
     <details id="aiSettings">
     <summary>AI search settings</summary>
     <fieldset>
       <label><input type="radio" name="prov" id="provOllama" checked> Local Ollama (default; model nomic-embed-text; nothing leaves this computer)</label><br>
       <label><input type="radio" name="prov" id="provApi"> Own API key (OpenAI-compatible)</label>
+      <button type="button" id="testOllama">Test connection (local Ollama)</button>
       <p class="warn">Page titles and text snippets are sent to this provider.</p>
       <div id="apiFields" hidden>
         <label>Base URL <input type="url" id="apiBase" placeholder="https://your-provider.example/v1" autocomplete="off" spellcheck="false"></label>
         <label>Model <input type="text" id="apiModel" placeholder="embedding model name" autocomplete="off" spellcheck="false"></label>
         <label>API key <input type="password" id="apiKey" autocomplete="off" spellcheck="false"></label>
+        <button type="button" id="testApi">Test connection (API key)</button>
         <button type="button" id="clearKey" hidden>Remove saved key</button>
         <p class="hint">The key is stored only in this browser's extension storage (chrome.storage.local), is shown masked, and is never logged or exported. Changing provider or model re-indexes your pages.</p>
       </div>
       <button type="button" id="saveAi">Save AI settings</button>
       <span id="aiMsg" class="hint"></span>
+      <p id="testMsg" class="hint" role="status"></p>
     </fieldset>
     </details>
 
@@ -192,7 +223,7 @@
       <input id="q" type="search" placeholder="Ask your history, e.g. the book I looked at two months ago" autocomplete="off">
       <button id="qGo" type="button" aria-label="Search" title="Search"><svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5"/><path d="M15.5 15.5L21 21"/></svg></button>
     </div>
-    <div class="searchMeta"><span id="searchStatus"></span><span id="indexStatus"></span></div>
+    <div class="searchMeta"><span><span id="modeChip" class="chip" hidden></span> <span id="searchStatus"></span></span><span id="indexStatus"></span></div>
   </footer>
 
   <section id="compare" role="dialog" aria-modal="false" aria-labelledby="cmpHead" hidden>

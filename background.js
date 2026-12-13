@@ -1,9 +1,12 @@
 // Service worker. No state lives in variables: tab bookkeeping is in
 // chrome.storage.session, settings in chrome.storage.local, nodes in IndexedDB.
-import { addNode, attachShot } from "./lib/db.js";
+import { addNode, attachShot, getNode, updateNodeFields, pruneShots } from "./lib/db.js";
 import { getSettings } from "./lib/settings.js";
 import { isExcluded } from "./lib/exclude.js";
-import { resolveParent, isDuplicateVisit, sameUrl } from "./lib/parent.js";
+import { resolveParent, sameUrl, visitAction, refreshPatch } from "./lib/parent.js";
+import { logEvent, errText } from "./lib/diaglog.js";
+import { kickIndexer } from "./lib/indexer.js";
+import { canCapture, markCapture } from "./lib/throttle.js";
 
 const DASHBOARD = "dashboard.html";
 const COLLECT_DELAY_MS = 1200; // let the page settle before reading/capturing
@@ -15,7 +18,7 @@ const MIN_CAPTURE_GAP_MS = 700; // captureVisibleTab is limited to ~2 calls/sec
 // ---- serialised work queue (a promise chain; losing it on SW death is harmless)
 let queue = Promise.resolve();
 function enqueue(fn) {
-  queue = queue.then(fn).catch((e) => console.warn("[ttw]", e));
+  queue = queue.then(fn).catch((e) => { console.warn("[ttw] task failed"); logEvent("error", errText(e)); });
   return queue;
 }
 
@@ -50,9 +53,14 @@ async function captureShot(tabId, expectedUrl, { late = false } = {}) {
     return { blob: null, status: "skipped: tab not active" };
   }
   if (!sameUrl(tab.url, expectedUrl)) {
-    console.log(tag, "skipped: tab navigated away", tab.url);
+    console.log(tag, "skipped: tab navigated away");
     return { blob: null, status: "skipped: tab navigated away before capture" };
   }
+  const { shotAt = {} } = await chrome.storage.session.get("shotAt");
+  if (!canCapture(shotAt, tabId, Date.now())) {
+    return { blob: null, status: "skipped: throttled (1 per 2 s per tab)" };
+  }
+  await chrome.storage.session.set({ shotAt: markCapture(shotAt, tabId, Date.now()) });
   const wait = lastCaptureAt + MIN_CAPTURE_GAP_MS - Date.now();
   if (wait > 0) await new Promise((r) => setTimeout(r, wait));
   lastCaptureAt = Date.now();
@@ -97,8 +105,16 @@ async function retryShot(tabId) {
   const settings = await getSettings();
   if (settings.paused) return;
   const { blob, status } = await captureShot(tabId, p.url, { late: true });
-  console.log("[ttw] late shot", p.url, "|", status);
+  console.log("[ttw] late shot |", status);
   await attachShot(p.nodeId, blob, status); // updates the existing node; no new node
+  if (blob) await maybePrune();
+}
+
+// Screenshot cap (300 MB): checked every 20th saved shot, oldest shots go first, nodes stay.
+async function maybePrune() {
+  const { shotCount = 0 } = await chrome.storage.session.get("shotCount");
+  await chrome.storage.session.set({ shotCount: shotCount + 1 });
+  if ((shotCount + 1) % 20 === 0) await pruneShots();
 }
 
 // ---- recording
@@ -125,31 +141,47 @@ async function recordTab(tabId) {
   if (isExcluded(page.url, settings.excludeUser)) return;
 
   const { tabLast, tabOpener } = await tabState();
-  const last = tabLast[tabId] || null; // { id, url }
-  if (last && isDuplicateVisit(last.url, page.url)) return;
+  const last = tabLast[tabId] || null; // { id, url, at, parentId }
+  const act = visitAction(last, page.url, Date.now());
+  if (act.kind === "update") {
+    // Reload / SPA re-render of the same URL within 30 s: refresh, never add a node.
+    const node = await getNode(act.nodeId);
+    if (node) {
+      const patch = refreshPatch(node, page);
+      if (Object.keys(patch).length) await updateNodeFields(node.id, patch);
+      tabLast[tabId] = { ...last, at: Date.now() };
+      await chrome.storage.session.set({ tabLast });
+      return;
+    }
+  }
 
-  const { blob: shot, status: shotStatus } = await captureShot(tabId, page.url);
+  const { blob: shot, status: shotStatus } = await captureShot(tabId, page.url); // never throws
+  if ((await getSettings()).paused) return; // Recording turned OFF while we waited
+  const parentId = resolveParent({
+    lastNodeId: act.kind === "new" ? act.lastNodeId : null,
+    openerNodeId: tabOpener[tabId] || null,
+  });
   const node = {
     id: crypto.randomUUID(),
     url: page.url,
     title: page.title || page.url,
     time: Date.now(),
     snippet: page.snippet || "",
-    parentId: resolveParent({
-      lastNodeId: last && last.id,
-      openerNodeId: tabOpener[tabId] || null,
-    }),
+    parentId,
     tabId,
     hasShot: !!shot,
     shotStatus,
     sample: false,
   };
   await addNode(node, shot);
-  console.log("[ttw] saved node", node.url, "| shot:", shotStatus);
-  if (shotStatus === "skipped: tab not active") await setPending(tabId, { nodeId: node.id, url: node.url });
+  if (shot) await maybePrune();
+  kickIndexer().catch(() => {}); // index the new page in the background (one at a time)
+  console.log("[ttw] saved node | shot:", shotStatus);
+  if (!shot) logEvent("capture", "saved without screenshot: " + shotStatus);
+  if (/^skipped: (tab not active|throttled)/.test(shotStatus)) await setPending(tabId, { nodeId: node.id, url: node.url });
 
   const fresh = await tabState();
-  fresh.tabLast[tabId] = { id: node.id, url: node.url };
+  fresh.tabLast[tabId] = { id: node.id, url: node.url, at: Date.now(), parentId };
   await chrome.storage.session.set({ tabLast: fresh.tabLast });
 }
 
@@ -174,6 +206,17 @@ chrome.webNavigation.onCreatedNavigationTarget.addListener((d) => {
       tabOpener[d.tabId] = src.id;
       await chrome.storage.session.set({ tabOpener });
     }
+  });
+});
+
+// Title changed after load (SPA, late <title>): refresh the node of that tab.
+chrome.tabs.onUpdated.addListener((tabId, info, tab) => {
+  if (!info.title) return;
+  enqueue(async () => {
+    if ((await getSettings()).paused) return;
+    const { tabLast } = await tabState();
+    const last = tabLast[tabId];
+    if (last && sameUrl(last.url, tab.url) && !tab.incognito) await updateNodeFields(last.id, { title: info.title });
   });
 });
 
@@ -204,7 +247,14 @@ chrome.action.onClicked.addListener(async () => {
 });
 
 chrome.storage.onChanged.addListener((changes, area) => {
-  if (area === "local" && changes.paused) refreshBadge();
+  if (area !== "local") return;
+  if (changes.paused) refreshBadge();
+  // provider/model changed, or recording resumed: (re)start the queue
+  if (changes.embedProvider || changes.embedModel || changes.embedBaseUrl || (changes.paused && !changes.paused.newValue)) kickIndexer().catch(() => {});
 });
 chrome.runtime.onInstalled.addListener(refreshBadge);
-chrome.runtime.onStartup.addListener(refreshBadge);
+chrome.runtime.onStartup.addListener(() => { refreshBadge(); kickIndexer().catch(() => {}); });
+
+// Never fail silently: unexpected errors are written to the diagnostics log (no URLs, no keys).
+self.addEventListener("unhandledrejection", (ev) => logEvent("rejection", errText(ev.reason)));
+self.addEventListener("error", (ev) => logEvent("error", errText(ev.error || ev.message)));

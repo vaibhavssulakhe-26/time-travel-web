@@ -1,17 +1,14 @@
 // AI search bar, embedding indexer and AI provider settings (dashboard only).
-import { getEmbeddingKeys, getEmbeddingMap, putEmbedding } from "./lib/db.js";
+import { getEmbeddingMap } from "./lib/db.js";
+import { kickIndexer, resetIndexState } from "./lib/indexer.js";
 import { getSettings, getEmbedConfig, setEmbedConfig } from "./lib/settings.js";
-import { isExcluded } from "./lib/exclude.js";
 import { parseTime } from "./lib/timeparse.js";
-import { buildEmbedText, rankHybrid, rankByTime, tokenize, inRange, domainOf, DOC_PREFIX, QUERY_PREFIX } from "./lib/search.js";
-import { embed, embedKey, activeModel, providerId, messageFor, validateApiConfig, EmbedError } from "./lib/embed.js";
+import { searchMode, scoreLabel, buildEmbedText, rankHybrid, rankByTime, tokenize, inRange, domainOf, DOC_PREFIX, QUERY_PREFIX } from "./lib/search.js";
+import { embed, embedKey, messageFor, validateApiConfig, testConnection, EmbedError } from "./lib/embed.js";
 
 const $ = (id) => document.getElementById(id);
-const RETRY_MS = { ratelimit: 180000, default: 60000 };
 
 let api = null;
-let running = false;
-let down = null; // { kind, at } after a provider failure; retried later
 let chain = Promise.resolve();
 
 // All embedding calls go through one queue: never two at once.
@@ -26,45 +23,13 @@ function failMessage(e, cfg) {
   return "AI search error. Using keyword search.";
 }
 
-// ---------- indexer: lazy, one node at a time, with progress ----------
+// ---------- indexer: runs in the background (service worker and here, one at a time via a Web Lock) ----------
 function setIndexStatus(t) { $("indexStatus").textContent = t; }
-
-async function indexLoop() {
-  if (running) return;
-  if (down && Date.now() - down.at < (RETRY_MS[down.kind] || RETRY_MS.default)) return;
-  running = true;
-  try {
-    const have = await getEmbeddingKeys();
-    while (true) {
-      const [s, cfg] = await Promise.all([getSettings(), getEmbedConfig()]);
-      if (s.paused) { setIndexStatus("Indexing paused (recording is OFF)"); return; }
-      if (cfg.provider === "api" && validateApiConfig(cfg)) { setIndexStatus("AI index: provider not configured"); return; }
-      const key = embedKey(cfg);
-      const nodes = api.getAllNodes().filter((n) => !isExcluded(n.url, s.excludeUser));
-      const todo = nodes.filter((n) => have.get(n.id) !== key).sort((a, b) => b.time - a.time);
-      const total = nodes.length;
-      if (!todo.length) { setIndexStatus(total ? `AI index ready (${total})` : ""); return; }
-      setIndexStatus(`Indexing ${total - todo.length}/${total}`);
-      const n = todo[0];
-      let vec;
-      try {
-        vec = await exclusive(() => embed(DOC_PREFIX + buildEmbedText(n), cfg));
-      } catch (e) {
-        down = { kind: e instanceof EmbedError ? e.kind : "http", at: Date.now() };
-        setIndexStatus("AI index stopped");
-        $("searchStatus").textContent = failMessage(e, cfg);
-        return;
-      }
-      down = null;
-      if (!api.getAllNodes().some((x) => x.id === n.id)) continue; // removed meanwhile
-      await putEmbedding(n.id, vec, providerId(cfg), activeModel(cfg));
-      have.set(n.id, key);
-    }
-  } finally {
-    running = false;
-  }
+function kick() { kickIndexer().catch((e) => console.warn("[ttw] index", e && e.message)); }
+async function watchIndexStatus() {
+  try { const { indexStatus } = await chrome.storage.local.get("indexStatus"); if (indexStatus) setIndexStatus(indexStatus.text); } catch {}
+  chrome.storage.onChanged.addListener((ch, area) => { if (area === "local" && ch.indexStatus && ch.indexStatus.newValue) setIndexStatus(ch.indexStatus.newValue.text); });
 }
-function kick() { indexLoop().catch((e) => console.warn("[ttw] index", e && e.message)); }
 
 // ---------- search ----------
 let lastResults = [];
@@ -93,7 +58,7 @@ function renderResults(results) {
     const m = document.createElement("span");
     m.className = "rm";
     const when = new Date(n.time).toLocaleString([], { year: "numeric", month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
-    m.textContent = `${domainOf(n.url)} · ${when}${badge} · ${r.score === null ? "in time range" : "match " + Math.round(Math.min(1, r.score) * 100) + "%"}`;
+    m.textContent = `${domainOf(n.url)} · ${when}${badge} · ${scoreLabel(r.score)}`;
     const sm = document.createElement("span");
     sm.className = "rs";
     sm.textContent = (n.snippet || "").slice(0, 140) || "(no text snippet)";
@@ -104,12 +69,13 @@ function renderResults(results) {
   api.setFound(new Set(results.map((r) => r.node.id)));
 }
 
-async function runSearch() {
+async function runSearchInner() {
   const q = $("q").value.trim();
   const status = $("searchStatus");
-  if (!q) { clearResults(); status.textContent = ""; return; }
+  if (!q) { clearResults(); status.textContent = ""; setChip(""); return; }
   const parsed = parseTime(q, new Date());
   const all = api.getAllNodes();
+  let queryVec = null;
   const cand = all.filter((n) => inRange(n, parsed.range));
   const notes = [];
   if (parsed.range) notes.push(`Time filter: ${parsed.label}`);
@@ -121,13 +87,10 @@ async function runSearch() {
     if (!parsed.range) notes.push("Type some words or a time phrase.");
   } else {
     const cfg = await getEmbedConfig();
-    let queryVec = null;
     try {
       queryVec = await exclusive(() => embed(QUERY_PREFIX + parsed.rest, cfg));
-      down = null;
       kick();
     } catch (e) {
-      down = { kind: e instanceof EmbedError ? e.kind : "http", at: Date.now() };
       notes.push(failMessage(e, cfg));
     }
     let vectors = null;
@@ -138,9 +101,29 @@ async function runSearch() {
     }
     results = rankHybrid({ nodes: cand, vectors, queryVec, query: parsed.rest, limit: 5 });
   }
-  if (!results.length) notes.push(cand.length ? "No matches." : "No pages in that time range.");
+  if (!results.length) {
+    notes.push(!all.length ? "No pages saved yet. Browse a little or load sample data in Settings."
+      : cand.length ? "No matches. Try other words, or remove the time phrase." : "No pages in that time range.");
+  }
+  setChip(searchMode({ queryVec, hasWords: tokenize(parsed.rest).length > 0 }));
   status.textContent = notes.join(" · ");
   renderResults(results);
+}
+
+function setChip(mode) {
+  const c = $("modeChip");
+  c.hidden = !mode;
+  c.textContent = mode || "";
+  c.title = mode === "AI" ? "Ranked with the embedding model plus keywords" : mode === "Keyword" ? "AI unavailable: ranked by keywords and the time phrase only" : "Only a time phrase: newest pages in that range";
+  c.dataset.mode = mode || "";
+}
+
+async function runSearch() {
+  try { await runSearchInner(); } catch (e) {
+    $("searchStatus").textContent = "Search failed: " + (e && e.message ? e.message : "unknown error") + ". Nothing was changed.";
+    setChip("");
+    console.warn("[ttw] search failed");
+  }
 }
 
 function initSearchBar() {
@@ -190,12 +173,27 @@ async function initProviderSettings() {
     }
     await setEmbedConfig(next);
     await cfgToUi(); // clears the key box; the key is shown only masked
-    down = null;
+    await resetIndexState();
     msg.textContent = next.provider === "api"
       ? "Saved. Vectors from other providers/models are ignored; pages will be re-indexed."
       : "Saved. Using local Ollama. Pages will be re-indexed if the model differs.";
     kick();
   });
+  const runTest = async (btn) => {
+    const old = await getEmbedConfig();
+    const cfg = $("provApi").checked
+      ? { provider: "api", baseUrl: $("apiBase").value.trim(), model: $("apiModel").value.trim(), apiKey: $("apiKey").value.trim() || old.apiKey }
+      : { provider: "ollama", baseUrl: "", model: "", apiKey: "" };
+    btn.disabled = true;
+    $("testMsg").textContent = "Testing…";
+    const r = await testConnection(cfg); // never throws; aborts after 15 s
+    $("testMsg").textContent = r.message;
+    $("testMsg").className = r.ok ? "hint ok" : "hint warn";
+    btn.disabled = false;
+    if (r.ok) { await resetIndexState(); kick(); }
+  };
+  $("testOllama").addEventListener("click", (e) => runTest(e.currentTarget));
+  $("testApi").addEventListener("click", (e) => runTest(e.currentTarget));
   $("clearKey").addEventListener("click", async () => {
     await setEmbedConfig({ apiKey: "" });
     await cfgToUi();
@@ -207,6 +205,7 @@ async function initProviderSettings() {
 export async function initSearch(a) {
   api = a;
   initSearchBar();
+  watchIndexStatus();
   await initProviderSettings();
   return { kick };
 }

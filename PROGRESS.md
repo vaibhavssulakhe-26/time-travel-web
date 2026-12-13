@@ -1,0 +1,10 @@
+# Progress
+P1 CAPTURE CORRECTNESS: DONE (browser behaviour Unverified; pure logic tested)
+P2 STORAGE AND BACKUP: DONE (UI wiring Unverified in browser; pure logic tested)
+P3 EMBEDDING AND INDEXING: DONE (queue, backoff, timeouts, test-connection messages tested in Node with fake fetch; real Ollama/API and Web Lock behaviour Unverified)
+P4 SEARCH: DONE (headline query tested over 366 simulated dates in Node; chip/labels wired, UI Unverified in browser)
+P5 COMPARE AND VIEWS: DONE (word diff + 0/1/2/5000 data paths tested in Node; strip drawn against a mock canvas without errors; selection sync, delete and search-jump in each view are existing code, Unverified in browser)
+P6 SETTINGS, ERRORS, FIRST RUN: DONE (diagnostics redaction, settings round-trip tested in Node; toast, drawer and welcome UI Unverified in browser)
+P7 PERMISSIONS, PRIVACY, SECURITY AUDIT: DONE (manifest/CSP/network/console/secret checks are automated Node tests; optional history permission prompt and CSP effect Unverified in browser)
+P8 PERFORMANCE: DONE (embedding writes batched by 10; thumbnails were already lazy; 5000-node numbers measured in Node via tools/bench.js, not in the browser)
+P9 DOCS AND QA: DONE (README, DEMO_SCRIPT, QA_CHECKLIST written; statements marked Tested vs Needs your check)
