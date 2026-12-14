@@ -13,7 +13,7 @@ function area(init = {}) {
 // the dashboard reads these values like this (see main() in dashboard.js)
 const readUi = (m) => ({ effects: ("effects" in m ? m.effects : true) !== false, hide: m.hideMine === true });
 
-test("fresh install: Effects ON and Hide OFF, flag set, no theme key", async () => {
+test("fresh install: Effects ON and Hide OFF, flag set, no theme forced", async () => {
   const a = area();
   await runMigration(a);
   assert.deepEqual(readUi(a.m), { effects: true, hide: false });
@@ -36,7 +36,7 @@ test("an old OFF effects value and an old Hide-ON value are reset exactly once; 
   assert.equal(a.m.stripLayout, "flow"); // unrelated settings untouched
 });
 
-test("a stored theme key is removed (on every load), whether or not the flag is set", async () => {
+test("a stored theme key is removed on every load, whether or not the flag is set", async () => {
   for (const theme of ["light", "dark", null, "pink"]) {
     const a = area({ theme, [MIGRATION_FLAG]: true, effects: false });
     await runMigration(a);
@@ -53,11 +53,12 @@ test("the migration never touches stored pages and runs when the dashboard opens
   assert.match(src("dashboard.js"), /runMigration\(chrome\.storage\.local\)/);
 });
 
-test("no theme toggle and no light theme anywhere", () => {
+test("no theme toggle, no light theme, no Layout selector (Arc/Loop) anywhere in the page", () => {
   const html = src("dashboard.html"), css = src("dashboard.css"), js = src("dashboard.js");
   assert.ok(!/id="theme"|Switch theme|Switch to light/i.test(html));
+  assert.ok(!/id="layoutSel"|id="layoutWrap"|value="arc"|value="loop"|>Layout</.test(html));
   assert.ok(!/data-theme|prefers-color-scheme|color-scheme:\s*light/.test(css));
-  assert.ok(!/applyTheme|dataset\.theme|setSettings\(\{\s*theme/.test(js));
+  assert.ok(!/applyTheme|dataset\.theme|setSettings\(\{\s*theme|layoutSel/.test(js));
   assert.match(js, /getTheme: \(\) => "dark"/);
 });
 

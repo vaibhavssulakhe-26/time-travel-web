@@ -2,7 +2,7 @@ import { reportError } from "./dashboard-errors.js";
 import { getAllNodes, getShot, addNodesBulk, deleteSampleNodes, applyDelete, countData, clearAllData } from "./lib/db.js";
 import { planDelete, countsText } from "./lib/delete.js";
 import { parentConfidenceOf } from "./lib/parent.js";
-import { normalizeLayout, LAYOUT_OPTIONS } from "./lib/layout.js";
+import { normalizeLayout } from "./lib/layout.js";
 import { initScrubber } from "./dashboard-scrubber.js";
 import { initRail } from "./dashboard-rail.js";
 import { initHover } from "./dashboard-hover.js";
@@ -17,6 +17,8 @@ import { viewRect } from "./lib/treelayout.js";
 import { layoutBubbles, layoutOpen, visibleCircles, visibleItems, placeLabels, labelLines, bubbleToOpen } from "./lib/bubbles.js";
 import { windowAround } from "./lib/span.js";
 import { initOverview } from "./dashboard-overview.js";
+import { createFlyer, flightDuration, viewAt, dipFor, pulseAt } from "./lib/flyto.js";
+import { filterBySession } from "./lib/tracking.js";
 import { runMigration } from "./lib/migrate.js";
 import { historyToNodes } from "./lib/importer.js";
 import { generateYearSamples } from "./lib/sample.js";
@@ -27,7 +29,7 @@ import { initCursor } from "./dashboard-cursor.js";
 import { initBackup } from "./dashboard-backup.js";
 import { initDiag } from "./dashboard-diag.js";
 import { initHealth } from "./dashboard-health.js";
-import { normalizeView, pressedFor, listChipVisible, VIEW_BUTTONS } from "./lib/views.js";
+import { normalizeView, pressedFor, listChipVisible, VIEW_BUTTONS, wantsThreeD } from "./lib/views.js";
 import { initPurge } from "./dashboard-purge.js";
 import { sourceFilter, sourceLabel, normalizeSource, maskAll, isMasked, realUrl } from "./lib/view.js";
 import { enterDemo, exitDemo, sanitizeDemo, planSamples, newestId, NO_DEMO } from "./lib/demo.js";
@@ -42,7 +44,9 @@ const state = {
   nodes: [], all: [], pos: new Map(), found: new Set(), byId: new Map(), layout: null, sig: "", total: 0,
   raw: [], visible: [], rawById: new Map(), source: "all", hide: false, demo: NO_DEMO,
   selectedId: null, view: "strip", scale: 1, tx: 0, ty: 0, fitted: false,
+  sessionFilter: "all", flat: false, glOK: null, threeD: false, pulse: null, // the Strip is a 3D Moebius ribbon unless WebGL fails (glOK false) or the user picks the flat view
 };
+try { state.flat = localStorage.getItem("ttw.flat") === "1"; } catch {}
 
 // ---------- settings: recording toggle, exclude list (the dashboard is dark only) ----------
 async function initSettings() {
@@ -125,6 +129,122 @@ function makeTile(url, mini = false) {
   return d;
 }
 
+// ---------- the main Strip: a real 3D Moebius ribbon (WebGL). If WebGL or a shader fails, or the context is lost, the flat Strip (Flow) is used ----------
+let mobius = null, mobiusP = null;
+const navStrip = () => (state.threeD && mobius ? mobius : strip); // whichever Strip is showing
+const fxOn = () => $("fxToggle").getAttribute("aria-pressed") === "true";
+// The zoom percentage shown in the floating controls: 100% = the original view (3D: the default close-up; flat: the usual 60 pages).
+function updateZoomHud() {
+  const pct = state.threeD && mobius ? mobius.getZoomPercent() : strip ? strip.getZoomPercent() : 100;
+  $("zmPct").textContent = pct + "%";
+}
+function syncTimeline() {
+  const nv = navStrip();
+  if (!strip || !nv) return;
+  if (scrub) { scrub.setNodes(strip.getNodes()); scrub.setPos(nv.getPos()); }
+  if (rail) { rail.setNodes(strip.getNodes()); rail.setFocus(nv.getPos()); }
+}
+function mobiusFailed(e) {
+  mobiusP = null; mobius = null; state.glOK = false;
+  $("stripNote").hidden = false;
+  $("stripNote").textContent = "The 3D view is not available here" + (e && e.message ? ` (${String(e.message).slice(0, 110)})` : "") + ". Showing the flat Strip.";
+  applyStripMode(); // the dashboard never goes blank: the flat Strip takes over
+}
+async function ensureMobius() {
+  if (mobius) return mobius;
+  if (!mobiusP) mobiusP = import("./dashboard-mobius3d.js").then((m) => m.initMobius3d({
+    canvas: $("mobiusCanvas"), hud: $("mobiusHud"),
+    getTheme: () => "dark",
+    isEffects: fxOn,
+    getMarks: () => ({ selected: state.selectedId, found: state.found }),
+    getShot: (id) => shotFor(id),
+    onSelect: (id) => { if (compare && compare.onPick(id)) return; select(id); },
+    onOpen: openPage,
+    onFail: mobiusFailed,
+    onTravel: (pos) => { if (scrub) scrub.setPos(pos); if (rail) rail.setFocus(pos); },
+    onZoomChange: () => updateZoomHud(),
+  }));
+  mobius = await mobiusP;
+  state.glOK = true;
+  return mobius;
+}
+// Which Strip is visible: 3D (default) or flat. Called whenever the view, the flat toggle or WebGL's state changes.
+function applyStripMode() {
+  const want3d = wantsThreeD({ view: state.view, flat: state.flat, glOK: state.glOK, hasStrip: !!strip });
+  state.threeD = want3d;
+  $("stripCanvas").hidden = want3d; $("mobiusCanvas").hidden = !want3d; $("mobiusHud").hidden = !want3d;
+  const ft = $("flatToggle");
+  ft.hidden = state.view !== "strip" || state.glOK === false;
+  ft.textContent = want3d ? "Flat view" : "3D view";
+  ft.setAttribute("aria-pressed", String(!want3d));
+  updateZoomHud();
+  ft.title = want3d ? "Switch to the flat Strip (Flow)" : "Switch to the 3D Möbius ribbon";
+  if (want3d) {
+    if (strip) strip.release();
+    ensureMobius().then((a) => { if (!state.threeD) return; a.setNodes(strip.getNodes()); a.setActive(true); syncTimeline(); $("mobiusCanvas").focus({ preventScroll: true }); }).catch(mobiusFailed);
+  } else {
+    if (mobius) mobius.setActive(false);
+    if (strip && state.view === "strip") strip.redraw();
+  }
+}
+
+// ---------- search-to-node: fly from where you are to the page, then pulse it and open its details ----------
+const flyer = createFlyer();
+let flyRaf = 0;
+const pulseNow = () => { if (!state.pulse) return null; const p = pulseAt(state.pulse.start, performance.now()); return p.on ? { id: state.pulse.id, phase: p.phase, strength: p.strength } : null; };
+function pumpFlyer() {
+  if (flyRaf) return;
+  const step = () => {
+    flyRaf = 0;
+    const more = flyer.tick(performance.now());
+    if (state.pulse && !pulseNow()) { state.pulse = null; document.querySelectorAll(".card.pulse").forEach((c) => c.classList.remove("pulse")); }
+    if (state.pulse && strip && !state.threeD && state.view === "strip") strip.redraw();
+    if (more || state.pulse) flyRaf = requestAnimationFrame(step);
+  };
+  flyRaf = requestAnimationFrame(step);
+}
+function startPulse(id) {
+  state.pulse = { id, start: performance.now() };
+  const card = document.querySelector(`.card[data-id="${CSS.escape(id)}"]`);
+  if (card) card.classList.add("pulse");
+  pumpFlyer();
+}
+async function flyToNode(id, opts = {}) {
+  flyer.cancel(); if (mobius) mobius.cancelFlight();
+  const node = state.byId.get(id);
+  if (!node) return;
+  const reduced = reduceMotion() || !fxOn();
+  const arrive = () => { select(id); startPulse(id); };
+  if (state.view === "list") { select(id); return; }
+  // the page may be outside the range that is loaded: load that range first, then animate
+  const loaded = state.view === "tree" ? !!(state.map && state.map.byNode.has(id)) : !!(strip && strip.has(id));
+  if (!loaded) { state.anchor = node.time; await refresh(true); }
+  if (state.view === "tree") {
+    if (state.open) closeOpen();
+    const cid = state.map && state.map.byNode.get(id), c = state.map && state.map.circles.find((x) => x.id === cid);
+    if (!c) { select(id); return; }
+    const vp = $("viewport").getBoundingClientRect();
+    const to = fitRect({ x: c.cx - c.r, y: c.cy - c.r, w: 2 * c.r, h: 2 * c.r }, vp.width, vp.height, { pad: 60, minScale: 0.45, maxScale: 1.1 });
+    const from = { scale: state.scale, cx: (vp.width / 2 - state.tx) / state.scale, cy: (vp.height / 2 - state.ty) / state.scale };
+    const target = { scale: to.scale, cx: c.cx, cy: c.cy };
+    const distPx = Math.hypot(target.cx - from.cx, target.cy - from.cy) * Math.min(from.scale, target.scale);
+    const ms = flightDuration(distPx, { reduced, effects: fxOn(), scale: 600 }), dip = dipFor(distPx, Math.max(vp.width, vp.height));
+    flyer.start({ from: 0, to: 1, ms,
+      onFrame: (e) => { const v = viewAt(from, target, e, dip); state.scale = v.scale; state.tx = vp.width / 2 - v.cx * v.scale; state.ty = vp.height / 2 - v.cy * v.scale; applyTransform(false); },
+      onDone: () => { openCluster(cid, { instant: true }); centerOn(id); arrive(); } }, performance.now());
+    pumpFlyer();
+    return;
+  }
+  const nv = navStrip();
+  const idx = nv ? nv.getNodes().findIndex((n) => n.id === id) : -1;
+  if (idx < 0) { select(id); return; }
+  const dist = Math.abs(idx - nv.getPos());
+  const ms = flightDuration(dist, { reduced, effects: fxOn(), scale: 8 });
+  if (state.threeD && mobius) { mobius.flyTo(id, ms, arrive); return; }
+  flyer.start({ from: strip.getPos(), to: idx, ms, onFrame: (v) => strip.goToPos(v), onDone: () => { strip.goToIndex(idx, true); arrive(); } }, performance.now());
+  pumpFlyer();
+}
+
 // ---------- tree: a bubble map of sessions; open a bubble to see its pages ----------
 // state.map = circle layout of all sessions (lib/bubbles.js). Map mode draws bubbles only. Opening a bubble (click, Enter, or zooming
 // in on it) replaces the map with that session's pages as a left-to-right tree of cards; Back or Esc returns to the map.
@@ -180,7 +300,7 @@ function buildBubble(c) {
   b.type = "button";
   b.className = "bubble";
   b.dataset.cluster = c.id;
-  b.style.cssText = `left:${c.cx - c.r}px;top:${c.cy - c.r}px;width:${2 * c.r}px;height:${2 * c.r}px;background:${c.colors.fill};border-color:${c.colors.outline};color:${c.colors.text}`;
+  b.style.cssText = `left:${c.cx - c.r}px;top:${c.cy - c.r}px;width:${2 * c.r}px;height:${2 * c.r}px;background:${c.colors.fill};border-color:${c.colors.outline}`;
   b.title = bubbleName(c); // hover shows the full label and the count
   b.setAttribute("aria-label", `${bubbleName(c)}. Open this group`);
   const lab = document.createElement("span");
@@ -311,11 +431,14 @@ function markSelected(skipStrip = false) {
     if (e.dataset.to === state.selectedId || e.dataset.from === state.selectedId) e.classList.add("hot");
   }
   if (strip && !skipStrip) strip.redraw();
+  if (mobius && !skipStrip && state.threeD) mobius.redraw();
 }
 function markCompare() { if (compare) compare.refresh(); }
 
 // ---------- list view (plain fallback, text only) ----------
+let sessionsApi = null;
 function renderList() {
+  if (sessionsApi) sessionsApi.renderList($("sessionList"));
   const ul = $("list");
   ul.textContent = "";
   const ln = $("listNote");
@@ -461,10 +584,11 @@ function initViewport() {
     if (card) openPage(card.dataset.id);
   });
   const center = () => { const r = vp.getBoundingClientRect(); return [r.width / 2, r.height / 2]; };
-  const onStrip = () => state.view === "strip" && strip;
-  $("zoomIn").addEventListener("click", () => { if (onStrip()) strip.zoomBy(stepFactor(1)); else zoomAt(stepFactor(1), ...center()); });
-  $("zoomOut").addEventListener("click", () => { if (onStrip()) strip.zoomBy(stepFactor(-1)); else zoomAt(stepFactor(-1), ...center()); });
-  $("fit").addEventListener("click", () => { if (onStrip()) strip.zoomMax(); else fit(true); }); // Strip: show as much of the ribbon as can be drawn
+  const onStrip = () => state.view === "strip" && strip && !state.threeD;
+  const onMobius = () => state.threeD && mobius;
+  $("zoomIn").addEventListener("click", () => { if (onMobius()) mobius.zoomBy(stepFactor(1)); else if (onStrip()) strip.zoomBy(stepFactor(1)); else zoomAt(stepFactor(1), ...center()); });
+  $("zoomOut").addEventListener("click", () => { if (onMobius()) mobius.zoomBy(stepFactor(-1)); else if (onStrip()) strip.zoomBy(stepFactor(-1)); else zoomAt(stepFactor(-1), ...center()); });
+  $("fit").addEventListener("click", () => { if (onMobius()) mobius.resetView(); else if (onStrip()) strip.zoomMax(); else fit(true); }); // Strip: show as much of the ribbon as can be drawn
 
   $("list").addEventListener("click", (e) => {
     const li = e.target.closest("li");
@@ -508,16 +632,16 @@ function setView(v, persist = true) {
   $("stripView").hidden = v !== "strip";
   $("treeView").hidden = v !== "tree";
   $("listView").hidden = v !== "list";
-  $("treeTools").hidden = v === "list"; // zoom buttons: the Tree zooms, the Strip/Flow zooms out to show more of the ribbon
+  $("treeTools").hidden = v === "list" || v === "strip"; // the Tree has its zoom buttons in the header; the Strip has floating ones on the stage
   $("fxToggle").hidden = v !== "strip";
-  $("layoutWrap").hidden = v !== "strip" || LAYOUT_OPTIONS.length <= 1; // with one layout left there is nothing to choose
   const pressed = pressedFor(v); // no icon is highlighted while the List view is open
   for (const b of VIEW_BUTTONS) $(b.id).setAttribute("aria-pressed", String(pressed[b.id]));
   $("listChip").hidden = !listChipVisible(v);
   if (v === "tree" && !state.fitted && state.map) { fit(false); state.fitted = true; }
   if (v === "tree") scheduleTreeSync();
   if (v === "list") renderList();
-  if (strip) { if (v === "strip") strip.redraw(); else strip.release(); }
+  if (strip && v !== "strip") strip.release();
+  applyStripMode();
 }
 function savedView() {
   try { const v = localStorage.getItem("ttw.view"); return normalizeView(v); } catch { return "strip"; }
@@ -526,10 +650,10 @@ function savedView() {
 // ---------- data load + auto-refresh (poll while visible; render only on change) ----------
 async function refresh(force = false) {
   const raw = await getAllNodes();
-  const visible = sourceFilter(raw, state.source); // Source filter: applies to every view, the rail, counts, search and compare
+  const visible = filterBySession(sourceFilter(raw, state.source), state.sessionFilter); // Source and Session filters: apply to every view, the rail, counts, search and compare
   const all = maskAll(visible, state.hide); // "Hide my data": masked copies feed everything that is drawn
   const shown = windowAround(all, state.anchor, MAX_NODES); // a drawing window only: no data is dropped
-  const sig = signature(shown) + "/" + state.anchor + "/" + all.length + "/" + state.source + "/" + state.hide + "/" + raw.length;
+  const sig = signature(shown) + "/" + state.anchor + "/" + all.length + "/" + state.source + "/" + state.sessionFilter + "/" + state.hide + "/" + raw.length;
   if (!force && sig === state.sig) return;
   state.sig = sig;
   state.raw = raw;
@@ -551,13 +675,14 @@ async function refresh(force = false) {
   if (!state.fitted && state.view === "tree") { fit(false); state.fitted = true; }
   showDetail();
   if (search) search.kick();
+  if (sessionsApi) sessionsApi.checkNudge().catch(() => {}); // "Looks like research. Start a session?" (a suggestion only)
 }
 
 function updateStripData() {
   if (!strip) return;
   strip.setNodes(state.nodes, state.total, state.anchor);
-  if (scrub) { scrub.setNodes(strip.getNodes()); scrub.setPos(strip.getPos()); }
-  if (rail) { rail.setNodes(strip.getNodes()); rail.setFocus(strip.getPos()); }
+  if (state.threeD && mobius) mobius.setNodes(strip.getNodes()); // the 3D ribbon shows exactly the pages the flat Strip would
+  syncTimeline();
   updateFlowNote();
   const note = $("stripNote");
   note.hidden = !strip.capped();
@@ -585,7 +710,7 @@ async function jumpToTime(t) {
   let best = state.nodes[state.nodes.length - 1];
   if (t !== null) for (const n of state.nodes) if (Math.abs(n.time - t) < Math.abs(best.time - t)) best = n;
   select(best.id);
-  if (state.view === "strip" && strip) strip.travelTo(best.id); else centerOn(best.id);
+  if (state.view === "strip" && navStrip()) navStrip().travelTo(best.id); else centerOn(best.id);
 }
 let hover = null;
 
@@ -690,19 +815,17 @@ const saveLocal = (o) => { try { chrome.storage.local.set(o); } catch {} };
 function initViewControls() {
   $("sourceSel").addEventListener("change", () => { state.source = normalizeSource($("sourceSel").value); saveLocal({ source: state.source }); applyView().catch((e) => reportError("view", e)); });
   $("hideBtn").addEventListener("click", () => { state.hide = !state.hide; saveLocal({ hideMine: state.hide }); applyView().catch((e) => reportError("view", e)); });
-  const setLayoutUi = (v) => { $("layoutSel").value = v; $("layoutSel").dispatchEvent(new Event("change")); };
 
   const prepare = async () => {
     const msg = (t) => { $("dataMsg").textContent = t; };
     try {
-      const t = enterDemo(state.demo, { source: state.source, layout: $("layoutSel").value });
+      const t = enterDemo(state.demo, { source: state.source, layout: "flow" });
       const plan = planSamples(await getAllNodes(), Date.now(), { years: true });
       await deleteSampleNodes(); // only nodes flagged sample; your own pages are never touched
       await addNodesBulk(plan.add);
       state.demo = t.demo;
       state.source = t.apply.source;
       saveLocal({ demo: state.demo, source: state.source });
-      setLayoutUi(t.apply.layout);
       await applyView();
       const id = newestId(plan.add);
       if (id) { select(id); if (strip) strip.travelTo(id); }
@@ -716,7 +839,7 @@ function initViewControls() {
       const x = exitDemo(state.demo);
       state.demo = x.demo;
       saveLocal({ demo: NO_DEMO });
-      if (x.apply) { state.source = x.apply.source; saveLocal({ source: state.source }); setLayoutUi(x.apply.layout); }
+      if (x.apply) { state.source = x.apply.source; saveLocal({ source: state.source }); }
       await applyView();
     } catch (e) { reportError("demo", e); }
   };
@@ -850,6 +973,8 @@ async function main() {
     if (!$("leaveBox").open || $("leaveBody").childElementCount) return;
     import("./lib/privacy.js").then((m) => m.renderLeave($("leaveBody"), document)).catch(() => { $("leaveBody").textContent = "Could not load this section."; });
   });
+  // Sessions: Start research / Stop, the nudge, the Session filter, the session list and the storage panel (lazy).
+  import("./dashboard-sessions.js").then((m) => { sessionsApi = m.initSessions({ getRaw: () => state.raw, onFilter: (f) => { state.sessionFilter = f; applyView().catch((e) => reportError("view", e)); }, onSessions: () => { if (state.view === "list") renderList(); } }); }).catch(() => {});
   // Plans and integrations (a static roadmap list; lazy, a failure only affects that section).
   $("plansBox").addEventListener("toggle", () => {
     if (!$("plansBox").open || $("plansBody").childElementCount) return;
@@ -861,6 +986,11 @@ async function main() {
   initViewport();
   $("viewStrip").addEventListener("click", () => setView("strip"));
   $("viewTree").addEventListener("click", () => setView("tree"));
+  const zoomBy = (f) => { if (state.threeD && mobius) mobius.zoomBy(f); else if (strip) strip.zoomBy(f); };
+  $("zmOut").addEventListener("click", () => zoomBy(stepFactor(-1)));
+  $("zmIn").addEventListener("click", () => zoomBy(stepFactor(1)));
+  $("zmReset").addEventListener("click", () => { if (state.threeD && mobius) mobius.resetView(); else if (strip) strip.zoomReset(); updateZoomHud(); });
+  $("flatToggle").addEventListener("click", () => { state.flat = !state.flat; try { localStorage.setItem("ttw.flat", state.flat ? "1" : "0"); } catch {} applyStripMode(); });
   $("listChip").addEventListener("click", () => setView("strip"));
   $("openList").addEventListener("click", () => { setView("list"); if (!$("settingsDrawer").hidden) $("drawerClose").click(); });
   initDataTools();
@@ -886,17 +1016,7 @@ async function main() {
     if (st.stripLayout !== layout) chrome.storage.local.set({ stripLayout: layout }); // a saved "line" becomes "flow"
   } catch {}
   showFx(fxOn);
-  $("layoutSel").value = layout;
-  const layoutTip = () => { const o = LAYOUT_OPTIONS.find((x) => x.id === $("layoutSel").value); $("layoutSel").title = o ? o.tip : ""; };
-  layoutTip();
-  $("layoutSel").addEventListener("change", layoutTip);
   $("bcBack").addEventListener("click", () => { if (strip) strip.goToIndex(Number($("branchChip").dataset.fork), false); });
-  $("layoutSel").addEventListener("change", () => {
-    const v = normalizeLayout($("layoutSel").value);
-    if (strip) strip.setLayout(v);
-    updateFlowNote();
-    try { chrome.storage.local.set({ stripLayout: v }); } catch {}
-  });
   initViewControls();
   initHealth();
   initPurge({ afterPurge: async (counts) => {
@@ -906,15 +1026,16 @@ async function main() {
     await refresh(true); // all views, rail, scrubber, counts
     return counts;
   } });
-  scrub = initScrubber({ goToIndex: (i, instant) => { if (strip) strip.goToIndex(i, instant); } });
+  scrub = initScrubber({ goToIndex: (i, instant) => { const nv = navStrip(); if (nv) nv.goToIndex(i, instant); } });
   overview = initOverview({ onJump: (t) => jumpToTime(t).catch((e) => reportError("overview", e)) });
-  rail = initRail({ goToIndex: (i, instant) => { if (strip) strip.goToIndex(i, instant); } });
+  rail = initRail({ goToIndex: (i, instant) => { const nv = navStrip(); if (nv) nv.goToIndex(i, instant); } });
   hover = initHover({ stage: document.querySelector(".stripStage"), getNode: (id) => state.byId.get(id), getShot: shotFor, openPage });
   $("fxToggle").addEventListener("click", () => {
     const next = $("fxToggle").getAttribute("aria-pressed") !== "true";
     showFx(next);
     $("fxNote").hidden = true;
     if (strip) strip.setEffects(next);
+    if (mobius) mobius.redraw();
     try { chrome.storage.local.set({ effects: next }); } catch {}
   });
   try {
@@ -924,7 +1045,7 @@ async function main() {
       getTheme: () => "dark", // dark only
       getMarks: () => {
         const p = compare && compare.pair();
-        return { selected: state.selectedId, a: p && p.a, b: p && p.b, pinned: compare && compare.isPinned(), found: state.found };
+        return { selected: state.selectedId, a: p && p.a, b: p && p.b, pinned: compare && compare.isPinned(), found: state.found, pulse: pulseNow() };
       },
       onSelect: (id) => { if (compare && compare.onPick(id)) return; select(id); },
       onOpen: openPage,
@@ -933,7 +1054,7 @@ async function main() {
       onTravel: (pos) => { if (scrub) scrub.setPos(pos); if (rail) rail.setFocus(pos); },
       onBranch: showBranchChip,
       onHover: (info) => { if (!hover) return; if (info) hover.show(info.id, info.rect); else hover.hide(); },
-      onZoom: (z, shown, total) => { const t = stripZoomText(z, shown, total); $("zoomNote").textContent = t; $("zoomNote").hidden = !t; if (scrub) { scrub.setNodes(strip.getNodes()); scrub.setPos(strip.getPos()); } if (rail) { rail.setNodes(strip.getNodes()); rail.setFocus(strip.getPos()); } },
+      onZoom: (z, shown, total) => { updateZoomHud(); const t = stripZoomText(z, shown, total); $("zoomNote").textContent = t; $("zoomNote").hidden = !t; if (scrub) { scrub.setNodes(strip.getNodes()); scrub.setPos(strip.getPos()); } if (rail) { rail.setNodes(strip.getNodes()); rail.setFocus(strip.getPos()); } },
       onFail: () => { $("stripNote").hidden = false; $("stripNote").textContent = "Strip view is not available here; showing the Tree."; setView("tree", false); },
     });
   } catch (e) { console.warn("Strip init failed", e); strip = null; }
@@ -942,17 +1063,11 @@ async function main() {
     getAllNodes: () => state.visible, // real (unmasked) text so ranking is unchanged; results are masked when shown
     mask: (n) => (state.hide ? maskAll([n], true)[0] : n),
     getContext: () => state.ctx,
+    clearContext: () => setContext(null), // Context is switched OFF after the search that used it
+    getSource: () => state.source,
+    widen: () => { setContext(null); if (state.source !== "all") { $("sourceSel").value = "all"; $("sourceSel").dispatchEvent(new Event("change")); } }, // "Search all domains"
     setFound,
-    onPick: (id) => {
-      select(id);
-      if (state.view === "list") return true;
-      if (state.view === "strip") {
-        if (strip && strip.travelTo(id)) return true;
-        if (!state.pos.has(id)) return false;
-        setView("tree", false); // older than the strip's 60: show it in the tree instead
-      }
-      return centerOn(id);
-    },
+    onPick: (id, opts = {}) => { flyToNode(id, opts).catch((e) => reportError("search", e)); return true; }, // fly there, then pulse and open the details
   });
   setView(savedView(), false);
   await refresh(true);

@@ -238,6 +238,6 @@ test("Flow is the default layout; saved choices are kept", () => {
   assert.equal(DEFAULT_LAYOUT, "flow");
   assert.equal(normalizeLayout(undefined), "flow");
   assert.equal(normalizeLayout("flow"), "flow");
-  for (const m of ["arc", "loop"]) assert.equal(normalizeLayout(m), "flow"); // Arc and Loop were removed from the UI
+  for (const m of ["arc", "loop"]) assert.equal(normalizeLayout(m), "flow"); // Arc and Loop are not selectable
   assert.equal(normalizeLayout("line"), "flow"); // Build 4: Line is merged into Flow
 });

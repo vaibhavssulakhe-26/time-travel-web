@@ -16,14 +16,12 @@ test("a saved line layout becomes flow; unknown values use the default; others a
   assert.equal(DEFAULT_LAYOUT, "flow");
 });
 
-test("layout options: Flow only, no line/arc/loop, Flow tip text", () => {
+test("layout options: Flow only (no selector in the page), Flow tip text", () => {
   assert.deepEqual(LAYOUT_OPTIONS.map((o) => o.id), ["flow"]);
   assert.ok(!LAYOUT_OPTIONS.some((o) => /line/i.test(o.id) || /^line$/i.test(o.label)));
   assert.equal(LAYOUT_OPTIONS[0].tip, "Flow: a time line that branches into arcs");
-  // the real select in the page offers exactly these options
-  const sel = html.slice(html.indexOf('id="layoutSel"'), html.indexOf("</select>", html.indexOf('id="layoutSel"')));
-  assert.deepEqual([...sel.matchAll(/<option value="([a-z]+)"/g)].map((m) => m[1]), ["flow"]);
-  assert.match(sel, /title="Flow: a time line that branches into arcs"/);
+  // there is no Layout selector, Arc or Loop anywhere in the page
+  assert.ok(!/id="layoutSel"|id="layoutWrap"|value="arc"|value="loop"|>Arc<|>Loop</.test(html));
 });
 
 test("view buttons: ids, labels and tooltip text match the page", () => {

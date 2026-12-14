@@ -10,6 +10,7 @@ import { kickSync } from "./lib/cloudsync.js";
 import { canCapture, markCapture } from "./lib/throttle.js";
 import { cleanUrl } from "./lib/urlclean.js";
 import { redactText } from "./lib/redact.js";
+import { effectiveMode, captureDecision } from "./lib/tracking.js";
 
 const DASHBOARD = "dashboard.html";
 const COLLECT_DELAY_MS = 1200; // let the page settle before reading/capturing
@@ -35,8 +36,8 @@ async function tabState() {
 
 // ---- badge
 async function refreshBadge() {
-  const { paused } = await getSettings();
-  await chrome.action.setBadgeText({ text: paused ? "OFF" : "" });
+  const off = effectiveMode(await getSettings()) === "off";
+  await chrome.action.setBadgeText({ text: off ? "OFF" : "" });
   await chrome.action.setBadgeBackgroundColor({ color: "#b3541e" });
 }
 
@@ -108,7 +109,7 @@ async function retryShot(tabId) {
   if (!p) return;
   await setPending(tabId, null); // only one retry, whatever the outcome
   const settings = await getSettings();
-  if (settings.paused) return;
+  if (effectiveMode(settings) === "off") return;
   const { blob, status } = await captureShot(tabId, p.url, { late: true });
   console.log("[ttw] late shot |", status);
   await attachShot(p.nodeId, blob, status); // updates the existing node; no new node
@@ -125,7 +126,8 @@ async function maybePrune() {
 // ---- recording
 async function recordTab(tabId) {
   const settings = await getSettings();
-  if (settings.paused) return;
+  const mode = effectiveMode(settings); // light (default), research (also during a session) or off (Pause)
+  if (mode === "off") return;
 
   let tab;
   try {
@@ -142,7 +144,8 @@ async function recordTab(tabId) {
   } catch {
     return; // no content script (page predates install, or restricted page)
   }
-  if (!page || page.hasPassword) return;
+  const decision = captureDecision({ mode, page, activeSession: settings.activeSession });
+  if (!decision.capture) return; // a page with a password field is never captured, in any mode
   if (isExcluded(page.url, settings.excludeUser)) return;
 
   const { tabLast, tabOpener, navInfo } = await tabState();
@@ -158,7 +161,7 @@ async function recordTab(tabId) {
     // Reload / SPA re-render of the same URL: refresh, never add a node.
     const node = await getNode(res.updateNodeId);
     if (node) {
-      const patch = refreshPatch(node, { title: redactText(page.title), snippet: redactText(page.snippet) }); // redacted like the first save, so a reload never writes raw text
+      const patch = refreshPatch(node, { title: redactText(page.title), snippet: decision.keepSnippet ? redactText(page.snippet) : "" }); // redacted like the first save, so a reload never writes raw text
       if (Object.keys(patch).length) await updateNodeFields(node.id, patch);
       tabLast[tabId] = { ...last, at: Date.now() };
       await chrome.storage.session.set({ tabLast });
@@ -166,15 +169,16 @@ async function recordTab(tabId) {
     }
   }
 
-  const { blob: shot, status: shotStatus } = await captureShot(tabId, page.url); // never throws
-  if ((await getSettings()).paused) return; // Recording turned OFF while we waited
+  // light mode: no screenshot at all; research mode: the full capture
+  const { blob: shot, status: shotStatus } = decision.takeShot ? await captureShot(tabId, page.url) : { blob: null, status: "light mode (no screenshot)" }; // never throws
+  if (effectiveMode(await getSettings()) === "off") return; // Recording turned OFF while we waited
   const { parentId, parentConfidence, navType } = res;
   const node = {
     id: nodeId,
     url: cleanUrl(page.url), // tracking parameters, credentials and token fragments never reach storage
     title: redactText(page.title) || cleanUrl(page.url),
     time: Date.now(),
-    snippet: redactText(page.snippet || ""), // emails, phone/card-like numbers and token-like strings are masked before storing
+    snippet: decision.keepSnippet ? redactText(page.snippet || "") : "", // research only; emails, phone/card-like numbers and token-like strings are masked before storing
     parentId,
     parentConfidence,
     navType,
@@ -182,15 +186,17 @@ async function recordTab(tabId) {
     openerTabId: tabOpener[tabId] ? tabOpener[tabId].sourceTabId : null,
     hasShot: !!shot,
     shotStatus,
+    trackMode: decision.trackMode, // "light" or "research"
+    sessionId: decision.sessionId, // the active research/study session, else null
     sample: false,
   };
   await addNode(node, shot);
   if (shot) await maybePrune();
-  kickIndexer().catch(() => {}); // index the new page in the background (one at a time)
+  if (decision.embed) kickIndexer().catch(() => {}); // research pages are indexed in the background (one at a time); light pages have no text to index
   kickSync().catch(() => {}); // cloud sync: a no-op unless the user opted in and signed in
   console.log("[ttw] saved node | shot:", shotStatus);
   if (!shot) logEvent("capture", "saved without screenshot: " + shotStatus);
-  if (/^skipped: (tab not active|throttled)/.test(shotStatus)) await setPending(tabId, { nodeId: node.id, url: page.url }); // the tab's own address (the stored one is cleaned)
+  if (decision.takeShot && /^skipped: (tab not active|throttled)/.test(shotStatus)) await setPending(tabId, { nodeId: node.id, url: page.url }); // the tab's own address (the stored one is cleaned)
 
   const fresh = await tabState();
   fresh.tabLast[tabId] = { id: node.id, url: node.url, at: Date.now(), parentId, parentConfidence };
@@ -234,7 +240,7 @@ chrome.webNavigation.onCommitted.addListener((d) => {
 chrome.tabs.onUpdated.addListener((tabId, info, tab) => {
   if (!info.title) return;
   enqueue(async () => {
-    if ((await getSettings()).paused) return;
+    if (effectiveMode(await getSettings()) === "off") return;
     const { tabLast } = await tabState();
     const last = tabLast[tabId];
     if (last && sameUrl(last.url, cleanUrl(tab.url)) && !tab.incognito) await updateNodeFields(last.id, { title: redactText(info.title) });
@@ -271,7 +277,7 @@ chrome.action.onClicked.addListener(async () => {
 chrome.storage.onChanged.addListener((changes, area) => {
   if (area !== "local") return;
   if (changes.cloudConsent || changes.cloudAuth || changes.cloudPaused) kickSync().catch(() => {});
-  if (changes.paused) refreshBadge();
+  if (changes.paused || changes.trackingMode) refreshBadge();
   // provider/model changed, or recording resumed: (re)start the queue
   if (changes.embedProvider || changes.embedModel || changes.embedBaseUrl || (changes.paused && !changes.paused.newValue)) kickIndexer().catch(() => {});
 });

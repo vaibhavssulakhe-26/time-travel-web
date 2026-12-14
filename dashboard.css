@@ -411,3 +411,46 @@ summary:focus-visible, input:focus-visible, select:focus-visible, textarea:focus
 .treeBack { position: absolute; left: 12px; top: 10px; z-index: 6; }
 .treeBack[hidden], .treeLegend[hidden] { display: none; }
 .clusterBox, .clusterHead { display: none; }
+.bubble { color: var(--ink); }
+
+/* The 3D Moebius ribbon lives in the Strip's stage, under the same timeline controls */
+#mobiusCanvas, #mobiusHud { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
+#stripCanvas[hidden], #mobiusCanvas[hidden], #mobiusHud[hidden] { display: none; }
+#mobiusCanvas { touch-action: none; cursor: grab; overscroll-behavior: contain; }
+#mobiusCanvas:active { cursor: grabbing; }
+#mobiusCanvas:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+#mobiusHud { pointer-events: none; }
+#flatToggle[hidden] { display: none; }
+#flatToggle[aria-pressed="true"] { border-color: var(--teal); color: var(--teal); }
+.card.pulse { animation: cardPulse .9s ease-out 2; }
+@keyframes cardPulse { 0% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--accent) 80%, transparent); } 100% { box-shadow: 0 0 0 28px transparent; } }
+@media (prefers-reduced-motion: reduce) { .card.pulse { animation: none; outline: 3px solid var(--accent); } }
+
+/* Search results header: what was applied (context, date range) and honest "no good match" messages */
+.searchHead { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 6px 12px; border-bottom: 1px solid var(--card-border); font-size: 12px; color: var(--ink-dim); }
+.searchHead .ctxState { font-weight: 600; }
+.noMatch { padding: 10px 12px; border-bottom: 1px solid var(--card-border); font-size: 13px; display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.noMatch p { margin: 0; flex: 1 1 100%; color: var(--ink); }
+
+/* Floating zoom controls on the Strip (3D and flat) */
+.zoomHud { position: absolute; top: 10px; right: 12px; z-index: 6; display: flex; align-items: center; gap: 4px; padding: 3px 6px; background: color-mix(in srgb, var(--panel) 82%, transparent); border: 1px solid var(--card-border); border-radius: 999px; font-size: 12px; backdrop-filter: blur(4px); }
+.zoomHud button { padding: 2px 9px; min-width: 28px; border-radius: 999px; font-size: 14px; line-height: 1.2; }
+#zmReset { font-size: 12px; }
+#zmPct { min-width: 44px; text-align: center; font-family: var(--mono); color: var(--ink-dim); }
+.zoomHud[hidden] { display: none; }
+
+/* Sessions, nudge, session list */
+.sessionBar { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+#sessForm { display: inline-flex; align-items: center; gap: 6px; }
+#sessForm[hidden], #sessPill[hidden] { display: none; }
+#sessName { font: inherit; width: 150px; padding: 4px 8px; color: var(--ink); background: var(--card); border: 1px solid var(--card-border); border-radius: 8px; }
+#sessType { font: inherit; color: var(--ink); background: var(--card); border: 1px solid var(--card-border); border-radius: 8px; padding: 4px 6px; }
+#sessPill { border-color: var(--teal); color: var(--teal); }
+#sessPill button { padding: 1px 8px; font-size: 12px; margin-left: 4px; }
+.nudge { position: fixed; left: 50%; top: 70px; transform: translateX(-50%); z-index: 48; display: flex; align-items: center; gap: 8px; padding: 8px 14px; background: var(--panel); border: 1px solid var(--accent); border-radius: 12px; box-shadow: var(--shadow); font-size: 13px; max-width: min(640px, 94vw); }
+.nudge[hidden] { display: none; }
+.sessionList { padding: 6px 4px 10px; border-bottom: 1px solid var(--card-border); font-size: 13px; }
+.sessionList[hidden] { display: none; }
+.sessionRow { display: flex; flex-wrap: wrap; gap: 4px 14px; padding: 4px 6px; border-radius: 8px; cursor: pointer; }
+.sessionRow:hover, .sessionRow:focus-visible { background: var(--card); }
+.sessionRow .sn { font-weight: 600; } .sessionRow .sm { color: var(--ink-dim); }

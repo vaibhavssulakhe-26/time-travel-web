@@ -1,6 +1,6 @@
 // Settings drawer: storage usage, screenshot cap status, export and import of a backup.
-import { getAllNodes, shotStats, getAllShotRecords, putShotsBulk, addNodesBulk, pruneShots } from "./lib/db.js";
-import { buildBackup, parseBackup, mergeNodes, mergeExclude, MAX_FILE_BYTES } from "./lib/backup.js";
+import { getAllNodes, shotStats, getAllShotRecords, putShotsBulk, addNodesBulk, pruneShots, getAllSessions, putSessionsBulk } from "./lib/db.js";
+import { buildBackup, parseBackup, mergeNodes, mergeExclude, mergeSessions, MAX_FILE_BYTES } from "./lib/backup.js";
 import { usageText, nodeWarning, SHOT_CAP_BYTES } from "./lib/storage.js";
 
 const $ = (id) => document.getElementById(id);
@@ -48,7 +48,7 @@ export function initBackup({ refresh, report }) {
         for (const r of await getAllShotRecords()) if (have.has(r.nodeId) && r.blob) shots.push({ nodeId: r.nodeId, dataUrl: await blobToDataUrl(r.blob) });
       }
       const st = await chrome.storage.local.get(["paused", "excludeUser", "effects", "stripLayout", "embedProvider", "embedBaseUrl", "embedModel"]);
-      const body = JSON.stringify(buildBackup({ nodes, settings: st, shots }));
+      const body = JSON.stringify(buildBackup({ nodes, settings: st, shots, sessions: await getAllSessions() }));
       const a = document.createElement("a");
       const url = URL.createObjectURL(new Blob([body], { type: "application/json" }));
       a.href = url;
@@ -73,6 +73,7 @@ export function initBackup({ refresh, report }) {
       const { add, present } = mergeNodes(existing, p.nodes, shotIds);
       const addIds = new Set(add.map((n) => n.id));
       await addNodesBulk(add);
+      await putSessionsBulk(mergeSessions(await getAllSessions(), p.sessions)); // sessions of the backup that you do not have yet
       const items = [];
       for (const s of p.shots) if (addIds.has(s.nodeId)) items.push({ nodeId: s.nodeId, time: add.find((n) => n.id === s.nodeId).time, blob: await dataUrlToBlob(s.dataUrl) });
       await putShotsBulk(items);

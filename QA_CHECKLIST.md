@@ -103,3 +103,17 @@ Setup: open `chrome://extensions`, load unpacked, reload the extension after eac
 76. Strip: Ctrl+wheel out shows more pages ("Zoomed out: N of M pages"); the plain wheel still travels.
 77. Tree with sample data: bubbles at first view, click one to zoom in; legend visible; Esc and card click still work.
 78. Strip with Effects ON: a cyan light sits at the focused page and moves with the wheel; the ribbon leans a little towards the pointer; reduced motion removes the lean.
+
+## L. Cleanup, 3D Strip, search fly-to (needs a real browser with WebGL)
+79. No Layout dropdown, no theme button; the page is dark. Effects ON and Hide OFF on a fresh profile.
+80. The infinity view shows the thin glass 3D ribbon with readable cards under it; scroll, arrows, drag, Ctrl+scroll, + / - and Fit work.
+81. "Flat view" switches to the flat Strip and back; blocking WebGL (or a failing shader) shows a note and the flat Strip.
+82. Search a word: the best match is focused with a 0.8-1.4 s animation, then it pulses and the detail panel opens; other results are softly highlighted. Repeat in the Tree and in the flat Strip; with reduced motion or Effects OFF it jumps instantly.
+83. Search for a page older than the loaded range: the range loads, then the animation runs.
+
+## N. Light tracking and sessions (needs a real browser)
+84. Fresh profile: browse a few pages; the detail panel shows no text snippet or screenshot for them (Light). Settings > Tracking and storage shows them under Light pages.
+85. Start research with a name: the pill shows with Stop; new pages have text and screenshots; Stop returns to light; the Session filter and the List view show the session with its page count.
+86. Open 3 pages on one topic within 10 minutes: the "Looks like research" banner appears; No / Not today hide it; Yes only opens the prefilled form.
+87. Export a backup, clear data, import it: sessions come back; an older backup still imports.
+88. Open a login page with a password field in each mode: it is never recorded.

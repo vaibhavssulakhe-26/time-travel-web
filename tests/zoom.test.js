@@ -98,9 +98,9 @@ test("strip zoom: bad input is safe", () => {
 test("strip zoom is wired: Ctrl+wheel/pinch and the buttons zoom the Strip, the plain wheel still travels", () => {
   const strip = readFileSync(new URL("../dashboard-strip.js", import.meta.url), "utf8");
   const js = readFileSync(new URL("../dashboard.js", import.meta.url), "utf8");
-  assert.match(strip, /if \(e\.ctrlKey\) \{ api\.zoomBy\(wheelFactor\(e\.deltaY, e\.deltaMode, true\)\); return; \}/);
+  assert.match(strip, /if \(e\.ctrlKey\) \{ api\.zoomAt\(wheelFactor\(e\.deltaY, e\.deltaMode, true\), e\.clientX, e\.clientY\); return; \}/);
   assert.match(strip, /windowAround\(all, anchor, stripCount\(zoom\)\)/);
   assert.match(js, /strip\.zoomBy\(stepFactor\(1\)\)/); assert.match(js, /strip\.zoomBy\(stepFactor\(-1\)\)/); assert.match(js, /strip\.zoomMax\(\)/);
-  assert.match(js, /\$\("treeTools"\)\.hidden = v === "list"/);
+  assert.match(js, /\$\("treeTools"\)\.hidden = v === "list" \|\| v === "strip"/);
   assert.ok(!/storage/.test(strip.slice(strip.indexOf("zoomBy(factor)"), strip.indexOf("getZoom"))), "zooming never writes settings");
 });

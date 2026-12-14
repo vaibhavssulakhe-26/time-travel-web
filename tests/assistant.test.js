@@ -440,16 +440,17 @@ function fakeDb(existing = []) {
   const stores = new Set(existing), made = [];
   return { made, createObjectStore(name, o) { assert.ok(!stores.has(name), "store created twice: " + name); stores.add(name); made.push([name, o.keyPath]); return { createIndex() {} }; } };
 }
-test("DB migration: v2 -> v3 only adds chats and summaries; fresh install gets everything; existing stores untouched", () => {
+test("DB migration: v2 -> v4 adds chats, summaries and sessions; v3 -> v4 adds only sessions; fresh install gets everything; existing stores untouched", () => {
   const up = fakeDb(["nodes", "shots", "embeddings"]);
   upgradeDb(up, 2);
-  assert.deepEqual(up.made, [["chats", "id"], ["summaries", "key"]]);
+  assert.deepEqual(up.made, [["chats", "id"], ["summaries", "key"], ["sessions", "id"]]);
   const v1 = fakeDb(["nodes", "shots"]); upgradeDb(v1, 1);
-  assert.deepEqual(v1.made.map((m) => m[0]), ["embeddings", "chats", "summaries"]);
+  assert.deepEqual(v1.made.map((m) => m[0]), ["embeddings", "chats", "summaries", "sessions"]);
   const fresh = fakeDb(); upgradeDb(fresh, 0);
-  assert.deepEqual(fresh.made.map((m) => m[0]), ["nodes", "shots", "embeddings", "chats", "summaries"]);
-  const same = fakeDb(); upgradeDb(same, 3); assert.deepEqual(same.made, []);
-  assert.match(read("lib/db.js"), /DB_VERSION = 3/);
+  assert.deepEqual(fresh.made.map((m) => m[0]), ["nodes", "shots", "embeddings", "chats", "summaries", "sessions"]);
+  const v3 = fakeDb(["nodes", "shots", "embeddings", "chats", "summaries"]); upgradeDb(v3, 3); assert.deepEqual(v3.made, [["sessions", "id"]]); // the v3 -> v4 step touches nothing else
+  const same = fakeDb(); upgradeDb(same, 4); assert.deepEqual(same.made, []);
+  assert.match(read("lib/db.js"), /DB_VERSION = 4/);
 });
 
 function fakeTx(data) { // data: { chats: [...], summaries: [...] } -> supports cursor delete and clear

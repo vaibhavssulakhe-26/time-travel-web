@@ -228,7 +228,7 @@ test("dashboard wiring: bubbles, labels, open/close, Esc, legend, accessible nam
   assert.match(js, /card\.dataset\.id = n\.id/);
   assert.match(css, /\.edge\.inferred\s*\{\s*stroke-dasharray/); assert.match(css, /\.bubble \{ border-radius: 50%/);
   assert.match(css, /\.bubble\[data-label="below"\] \.bLabel/);
-  assert.ok(!/data-theme|prefers-color-scheme/.test(css));
+  assert.match(css, /\.bubble \{ color: var\(--ink\); \}/); // text colour follows the theme
   // the old rectangle packing is no longer used by the dashboard
   assert.ok(!/layoutClusters|visibleClusters|zoomToCluster|packBoxes/.test(js));
 });

@@ -57,7 +57,8 @@ test("demo: enter saves previous source and layout, exit restores them", () => {
   assert.equal(exitDemo(NO_DEMO).apply, null);
   assert.deepEqual(sanitizeDemo({ active: true, prev: { source: "x", layout: "y" } }).prev, { source: "all", layout: "flow" });
   assert.deepEqual(sanitizeDemo("junk"), NO_DEMO);
-  assert.equal(enterDemo(NO_DEMO, { source: "mine", layout: "arc" }).demo.prev.layout, "flow"); // a layout that no longer exists is saved as flow
+  assert.equal(enterDemo(NO_DEMO, { source: "mine", layout: "zig" }).demo.prev.layout, "flow"); // an unknown layout is saved as flow
+  assert.equal(enterDemo(NO_DEMO, { source: "mine", layout: "arc" }).demo.prev.layout, "flow"); // an old layout is saved as flow
 });
 test("sample plan replaces only sample nodes and never touches mine; dates follow now", () => {
   const p = planSamples([mine, imp, { ...smp, id: "sample-0-0" }], Date.UTC(2027, 0, 1));

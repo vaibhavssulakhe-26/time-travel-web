@@ -306,7 +306,7 @@ test("redaction is not undone by a reload, a re-render or a late title change", 
   assert.equal(Object.keys(refreshPatch(stored, page)).length, 2, "raw page text would overwrite the stored text");
   assert.deepEqual(refreshPatch(stored, { title: redactText(page.title), snippet: redactText(page.snippet) }), {}, "redacted first: nothing to write");
   const bg = src("background.js");
-  assert.match(bg, /refreshPatch\(node, \{ title: redactText\(page\.title\), snippet: redactText\(page\.snippet\) \}\)/);
+  assert.match(bg, /refreshPatch\(node, \{ title: redactText\(page\.title\), snippet: decision\.keepSnippet \? redactText\(page\.snippet\) : "" \}\)/);
   assert.match(bg, /updateNodeFields\(last\.id, \{ title: redactText\(info\.title\) \}\)/);
   assert.ok(!/refreshPatch\(node, page\)/.test(bg));
 });

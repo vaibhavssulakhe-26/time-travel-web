@@ -22,7 +22,9 @@ import { buildFlow, flowGeometry, flowFit, focusWorld, laneStep, branchInfo, dra
 import { composeOpen, isOpenMode, LEADER_MAX } from "./lib/compose.js";
 import { endFade, taperScale, sideFade, bleedU, pulseWeight, edgeThickness } from "./lib/ribbon.js";
 import { windowAround } from "./lib/span.js";
+import { zoomCamera, zoomPoint, zoomAbout, clampTranslation, percentOf, ZV_MAX } from "./lib/zoomcam.js";
 import { normalizePointer, dampTo, tiltFor, parallax, dollyFor } from "./lib/pointer.js";
+import { orbitFor, manualOrbit, bobFor, shadowFor, bezierPoint, trailPhase, trailPoints, scalePointer, TOUCH_GAIN } from "./lib/camera3d.js";
 import { stripZoomBy, stripCount, STRIP_ZOOM_MAX, wheelFactor } from "./lib/zoom.js";
 import { forkIndexes, hookStrength } from "./lib/hooks.js";
 import { wheelAmount, wheelSteps, dragView, releaseVelocity } from "./lib/input.js";
@@ -51,6 +53,7 @@ export function initStrip({ canvas, getShot, getTheme, getMarks, onSelect, onOpe
   let m = makeMotion(0);     // phase: pos (float node index), vel (nodes/s), snap
   let mode = normalizeLayout(layoutIn);
   let yawOff = 0, pitchOff = 0; // tilt added by dragging; eases back to 0
+  let zv = { z: 1, tx: 0, ty: 0 }, zvT = { z: 1, tx: 0, ty: 0 }, zoomStamp = -1e9; // cursor zoom: current (eased) and target; a click right after a zoom is not a selection
   let dolly = 1; // camera scale while travelling fast (1 = rest); eases back when you stop
   let ptr = { x: 0, y: 0 }, ptrTarget = { x: 0, y: 0 }; // pointer position (-1..1), damped: the ribbon leans and the backdrop shifts a little
   let jump = null, intro = null;
@@ -212,9 +215,10 @@ export function initStrip({ canvas, getShot, getTheme, getMarks, onSelect, onOpe
     }
     if (!drag) { yawOff = relax(yawOff, dt); pitchOff = relax(pitchOff, dt); }
     ptr = { x: dampTo(ptr.x, ptrTarget.x, dt), y: dampTo(ptr.y, ptrTarget.y, dt) };
+    zv = reduce() ? { ...zvT } : { z: dampTo(zv.z, zvT.z, dt, 9), tx: dampTo(zv.tx, zvT.tx, dt, 9), ty: dampTo(zv.ty, zvT.ty, dt, 9) }; // eased, not sudden
     dolly = dampTo(dolly, effects && !reduce() && !drag ? dollyFor(m.vel) : 1, dt, 3.5);
   }
-  const isIdle = () => !jump && !intro && isMotionIdle(m) && (drag || (yawOff === 0 && pitchOff === 0)) && ptr.x === ptrTarget.x && ptr.y === ptrTarget.y && dolly === 1;
+  const isIdle = () => !jump && !intro && isMotionIdle(m) && (drag || (yawOff === 0 && pitchOff === 0)) && ptr.x === ptrTarget.x && ptr.y === ptrTarget.y && zv.z === zvT.z && zv.tx === zvT.tx && zv.ty === zvT.ty && dolly === 1;
   function wake() {
     if (loopRaf || document.hidden || failed) return;
     lastT = performance.now();
@@ -245,6 +249,7 @@ export function initStrip({ canvas, getShot, getTheme, getMarks, onSelect, onOpe
   function draw() {
     if (document.hidden || failed) return;
     if (!resize()) return;
+    if (zvT.z > 1) { zvT = { z: zvT.z, ...clampTranslation(zvT.tx, zvT.ty, zvT.z, W, H) }; zv = { z: zv.z, ...clampTranslation(zv.tx, zv.ty, zv.z, W, H) }; } // the picture still covers the canvas after a resize
     const dark = getTheme() === "dark";
     const cs = getComputedStyle(document.documentElement);
     const col = { card: css(cs, "--card"), border: css(cs, "--card-border"), ink: css(cs, "--ink"), dim: css(cs, "--ink-dim"),
@@ -278,13 +283,15 @@ export function initStrip({ canvas, getShot, getTheme, getMarks, onSelect, onOpe
     const plan = comp ? comp.plan : planSlots(W, H);
     const RH = comp ? H - plan.hint : Math.max(120, plan.rowTop - 8); // area the ribbon may use (edges fade out inside it)
     const fit = comp ? comp.fit : fitShape(mode, W, H, RH, DIST, null); // scale from the shape's projected bounds: never zooms while you travel
-    W_HALF = fit.w;
+    W_HALF = fit.w * 0.78; // a slimmer glass ribbon, like the 3D view
     const bleed = mode === "flow" || mode === "line"; // Flow: one continuous ribbon that runs past both canvas edges (no end caps, no fade-out ends)
     if (bleed) { const e = bleedU(W, fit.focal / DIST, LINE_LEN); win = { u0: win.u0 - e, len: win.len + 2 * e }; }
     const tilt = effects && !reduce() ? tiltFor(ptr) : { yaw: 0, pitch: 0 }; // the ribbon leans towards the pointer
-    const view = cameraFor({ mode, uf, W, RH, focal: fit.focal * dolly, yawOff: yawOff + tilt.yaw, pitchOff: pitchOff + tilt.pitch, dist: DIST, R, centre: flowOn ? geomFit.centre : null, focusWorld: flowOn ? focusWorld(geom, m.pos) : null, cy: comp ? comp.cy : null, lockY: !!comp }); // pans sideways by at most 15%
-    const cam = view.cam;
-    const ax = view.focus.x, ay = view.focus.y; // where the focus point is on screen
+    const orb = effects && !reduce() ? orbitFor(nodes.length > 1 ? m.pos / (nodes.length - 1) : 0.5) : { yaw: 0, pitch: 0 }; // the camera swings round the ribbon as you travel through time
+    const view = cameraFor({ mode, uf, W, RH, focal: fit.focal * dolly, yawOff: yawOff + tilt.yaw + orb.yaw, pitchOff: pitchOff + tilt.pitch + orb.pitch, dist: DIST, R, centre: flowOn ? geomFit.centre : null, focusWorld: flowOn ? focusWorld(geom, m.pos) : null, cy: comp ? comp.cy : null, lockY: !!comp }); // pans sideways by at most 15%
+    const cam = zoomCamera(view.cam, zv.z, zv.tx, zv.ty); // every projected point goes through the zoom: ribbon, dots, hit areas
+    const fz = zoomPoint(view.focus.x, view.focus.y, zv.z, zv.tx, zv.ty);
+    const ax = fz.x, ay = fz.y; // where the focus point is on screen
     const ribbons = [];
     const addRibbon = (id, pointFn, u0, len, segs, closed, dim, taper = false, noFade = false) => {
       const pf = taper ? (u, s2) => pointFn(u, s2 * taperScale(u)) : pointFn; // a branch's free end narrows to a point
@@ -402,7 +409,7 @@ export function initStrip({ canvas, getShot, getTheme, getMarks, onSelect, onOpe
         const A0 = ex(a0, a1), A1 = ex(a1, a0), B1 = ex(b1, b0), B0 = ex(b0, b1);
         const mix = (lo, hi) => lo + (hi - lo) * fr;
         const dm = q.dim === undefined ? 1 : q.dim; // branch ribbons are dimmer unless the focus is on them
-        const light = (dark ? mix(14 + 10 * f, 28 + 18 * f) : mix(30 + 8 * f, 40 + 12 * f)) * (0.62 + 0.38 * dm);
+        const light = (dark ? mix(8 + 6 * f, 17 + 11 * f) : mix(30 + 8 * f, 40 + 12 * f)) * (0.62 + 0.38 * dm); // dark glass body
         const sat = dark ? mix(60, 78) : 84;
         ctx.globalAlpha = ef; // opaque fills (translucent only in the faded ends)
         if (effects && !lite && dark) { // thickness: a darker copy of the quad just below it shows as the ribbon's underside
@@ -412,17 +419,23 @@ export function initStrip({ canvas, getShot, getTheme, getMarks, onSelect, onOpe
           ctx.globalAlpha = ef;
         }
         const lerp2 = (p, r, t) => [p.x + (r.x - p.x) * t, p.y + (r.y - p.y) * t];
-        for (const [lo, hi, dl] of [[0, 1, 0], [0.2, 0.8, dark ? 9 : 7], [0.38, 0.62, dark ? 8 : 6]]) {
+        for (const [lo, hi, dl] of [[0, 1, 0], [0.2, 0.8, dark ? 5 : 7], [0.38, 0.62, dark ? 4 : 6]]) {
           const g = dl * (0.35 + 0.65 * fr);
           ctx.fillStyle = `hsl(${hue + (lo ? 8 : 0)} ${sat + (lo ? 8 : 0)}% ${light + g}%)`;
           ctx.beginPath();
           ctx.moveTo(...lerp2(A0, B0, lo)); ctx.lineTo(...lerp2(A1, B1, lo)); ctx.lineTo(...lerp2(A1, B1, hi)); ctx.lineTo(...lerp2(A0, B0, hi));
           ctx.closePath(); ctx.fill();
         }
-        // thin bright rim light on both long edges
-        ctx.globalAlpha = mix(0.45, 1) * (0.5 + 0.5 * f) * (0.55 + 0.45 * dm) * ef;
-        ctx.strokeStyle = `hsl(${hue + 14} 95% ${dark ? 82 : 62}%)`; ctx.lineWidth = mix(0.9, 1.5);
+        // glowing rim on both long edges (soft outer glow, then a bright thin line), cyan like the 3D ribbon
+        const rimHue = 188 - 40 * (0.5 + 0.5 * Math.sin(q.t * 0.5 + 0.6)); // cyan drifting towards amber
+        if (dark && effects) { ctx.globalAlpha = 0.22 * mix(0.4, 1) * f * dm * ef; ctx.strokeStyle = `hsl(${rimHue} 100% 62%)`; ctx.lineWidth = mix(3, 6); ctx.beginPath(); ctx.moveTo(a0.x, a0.y); ctx.lineTo(a1.x, a1.y); ctx.moveTo(b1.x, b1.y); ctx.lineTo(b0.x, b0.y); ctx.stroke(); }
+        ctx.globalAlpha = mix(0.55, 1) * (0.55 + 0.45 * f) * (0.55 + 0.45 * dm) * ef;
+        ctx.strokeStyle = `hsl(${dark ? rimHue : hue + 14} 95% ${dark ? 72 : 62}%)`; ctx.lineWidth = mix(1, 1.7);
         ctx.beginPath(); ctx.moveTo(a0.x, a0.y); ctx.lineTo(a1.x, a1.y); ctx.moveTo(b1.x, b1.y); ctx.lineTo(b0.x, b0.y); ctx.stroke();
+        if (q.i % 14 === 0 && fr > 0.2) { // a rung across the ribbon every few steps: the same grid as the 3D view
+          ctx.globalAlpha = 0.32 * fr * f * dm * ef; ctx.strokeStyle = "hsl(190 95% 72%)"; ctx.lineWidth = 1;
+          ctx.beginPath(); ctx.moveTo(a0.x, a0.y); ctx.lineTo(b0.x, b0.y); ctx.stroke();
+        }
         if (strands && fr > 0.3) { // fine strands: 6 glowing lines along the ribbon at fixed offsets across its width
           const shimmer = 0.5 + 0.5 * Math.sin(tSec * 0.9 - q.t * 2.2);
           ctx.globalAlpha = (0.12 + 0.2 * shimmer) * fr * f * dm * ef;
@@ -462,6 +475,14 @@ export function initStrip({ canvas, getShot, getTheme, getMarks, onSelect, onOpe
         ctx.beginPath(); ctx.moveTo(e.a.p.x, e.a.p.y); ctx.quadraticCurveTo(mx, my, e.b.p.x, e.b.p.y);
         if (dark && hs >= 1) { ctx.strokeStyle = "rgba(255,159,46,0.18)"; ctx.lineWidth = 7 * Math.max(0.4, sc); ctx.stroke(); }
         ctx.strokeStyle = col.thread; ctx.lineWidth = 2.2 * Math.max(0.5, sc); ctx.stroke();
+        if (effects && !lite && !reduce() && hs >= 0.6) { // a small light travels along the link; the links of the focused page glow cyan (the active memory path)
+          const hot = e.a.i === focusIdx || e.b.i === focusIdx;
+          for (const tp of trailPoints(trailPhase(tSec, e.a.i * 31 + e.b.i, hot ? 0.7 : 0.45), 5)) {
+            const q = bezierPoint(e.a.p, { x: mx, y: my }, e.b.p, tp.t);
+            ctx.globalAlpha = tp.a * (hot ? 0.95 : 0.6) * hs; ctx.fillStyle = hot ? "#7ff3ff" : "#ffcf8a";
+            ctx.beginPath(); ctx.arc(q.x, q.y, (hot ? 2.8 : 2.2) * tp.r * Math.max(0.5, sc), 0, TAU); ctx.fill();
+          }
+        }
       } else if (e.kind === "p") {
         const r = e.pa.size * (0.8 + 0.4 * clamp(e.p.scale / cam.focusScale, 0.3, 1.4));
         ctx.globalAlpha = e.pa.a * (0.3 + 0.6 * e.front);
@@ -524,8 +545,12 @@ export function initStrip({ canvas, getShot, getTheme, getMarks, onSelect, onOpe
         const lx = c.p.x + nx * (r + 6 + tl), ly = c.p.y + ny * (r + 6 + tl);
         ctx.fillText(label, nx < -0.3 ? lx - ctx.measureText(label).width : lx, ly);
       }
-      if (effects || sel || isFocus) { ctx.fillStyle = sel || isFocus ? "rgba(255,159,46,0.3)" : "rgba(255,159,46,0.26)"; ctx.beginPath(); ctx.arc(c.p.x, c.p.y, r * 2.6, 0, TAU); ctx.fill(); }
-      ctx.fillStyle = sel || isFocus ? ACCENT : "#ffd08a"; ctx.beginPath(); ctx.arc(c.p.x, c.p.y, r * (sel || isFocus ? 1.4 : 1), 0, TAU); ctx.fill();
+      const fl = effects && !lite && !reduce(); // memory nodes float a little and cast a soft shadow, so they sit above the ribbon
+      const by = fl ? bobFor(tSec, c.i, alpha, 2.4 * sc) - (sel || isFocus ? 3 * sc : 0) : 0;
+      if (fl) { const sh = shadowFor(r, alpha); ctx.save(); ctx.globalAlpha = alpha * sh.alpha; ctx.fillStyle = dark ? "#02030f" : "#28206a"; ctx.beginPath(); ctx.ellipse(c.p.x, c.p.y + sh.dy, sh.rx, sh.ry, 0, 0, TAU); ctx.fill(); ctx.restore(); }
+      if (effects || sel || isFocus) { ctx.fillStyle = sel || isFocus ? "rgba(255,159,46,0.3)" : "rgba(255,159,46,0.26)"; ctx.beginPath(); ctx.arc(c.p.x, c.p.y + by, r * 2.6, 0, TAU); ctx.fill(); }
+      ctx.fillStyle = sel || isFocus ? ACCENT : "#ffd08a"; ctx.beginPath(); ctx.arc(c.p.x, c.p.y + by, r * (sel || isFocus ? 1.4 : 1), 0, TAU); ctx.fill();
+      if (marks.pulse && marks.pulse.id === id) { ctx.save(); ctx.globalAlpha = marks.pulse.strength * (1 - marks.pulse.phase); ctx.strokeStyle = "#7ff3ff"; ctx.lineWidth = 2.5; ctx.beginPath(); ctx.arc(c.p.x, c.p.y, r * (2.4 + 8 * marks.pulse.phase), 0, TAU); ctx.stroke(); ctx.restore(); } // search pulse
       const rc = ringColour(id) || (marks.selected === id ? ACCENT : null);
       if (rc) { ctx.strokeStyle = rc; ctx.lineWidth = 2.5; ctx.beginPath(); ctx.arc(c.p.x, c.p.y, r * 2.4, 0, TAU); ctx.stroke(); }
       dots.push({ id, x: c.p.x, y: c.p.y, r: Math.max(9, r * 2.4), depth });
@@ -540,15 +565,15 @@ export function initStrip({ canvas, getShot, getTheme, getMarks, onSelect, onOpe
       // leader to the node's dot: full strength for the focus card, a faint short stub for the others
       if (!proj[a.index].off) {
         const ty0 = sl.cy - h / 2, ddx = dp.x - sl.cx, ddy = dp.y - ty0, dd = Math.hypot(ddx, ddy) || 1, len = centre ? Math.min(dd, comp ? LEADER_MAX : Infinity) : Math.min(dd, 36);
-        ctx.globalAlpha = centre ? 0.8 : 0.2; ctx.strokeStyle = ACCENT; ctx.lineWidth = centre ? 1.2 : 1;
+        ctx.globalAlpha = centre ? 0.8 : 0.2; ctx.strokeStyle = centre ? "#7ff3ff" : ACCENT; ctx.lineWidth = centre ? 1.2 : 1;
         ctx.beginPath(); ctx.moveTo(sl.cx, ty0); ctx.lineTo(sl.cx + (ddx / dd) * len, ty0 + (ddy / dd) * len); ctx.stroke();
       }
       ctx.save(); ctx.translate(sl.cx, sl.cy); ctx.rotate(sl.angle);
       const x = -w / 2, y = -h / 2, rad = 12 * sc + 3;
       ctx.globalAlpha = sl.alpha;
-      if (centre || sel) for (const [lw, al] of [[18, 0.08], [11, 0.15], [5, 0.3]]) { ctx.strokeStyle = `rgba(255,159,46,${al})`; ctx.lineWidth = lw; rr(x, y, w, h, rad); ctx.stroke(); }
-      ctx.fillStyle = dark ? "rgba(18,9,5,0.86)" : "rgba(34,20,12,0.88)";
-      ctx.strokeStyle = centre || sel ? ACCENT : "rgba(255,159,46,0.38)"; ctx.lineWidth = centre || sel ? 2 : 1;
+      if (centre || sel) for (const [lw, al] of [[18, 0.08], [11, 0.15], [5, 0.3]]) { ctx.strokeStyle = `rgba(110,230,255,${al})`; ctx.lineWidth = lw; rr(x, y, w, h, rad); ctx.stroke(); }
+      ctx.fillStyle = dark ? "rgba(14,9,20,0.9)" : "rgba(34,20,12,0.88)";
+      ctx.strokeStyle = centre || sel ? "#7ff3ff" : "rgba(255,180,90,0.45)"; ctx.lineWidth = centre || sel ? 2 : 1; // the same card frame as the 3D view
       rr(x, y, w, h, rad); ctx.fill(); ctx.stroke();
       // thumbnail (or a tile) on the left
       const pad = Math.max(6, h * 0.09), th = h - 2 * pad, tw = Math.min(th * 1.12, w * 0.4), tx = x + pad, ty = y + pad;
@@ -714,7 +739,7 @@ export function initStrip({ canvas, getShot, getTheme, getMarks, onSelect, onOpe
   // and shift+wheel all add velocity. The page itself never scrolls here.
   canvas.addEventListener("wheel", (e) => {
     e.preventDefault();
-    if (e.ctrlKey) { api.zoomBy(wheelFactor(e.deltaY, e.deltaMode, true)); return; } // pinch or Ctrl+wheel zooms; the plain wheel still travels through time
+    if (e.ctrlKey) { api.zoomAt(wheelFactor(e.deltaY, e.deltaMode, true), e.clientX, e.clientY); return; } // pinch or Ctrl+wheel zooms; the plain wheel still travels through time
     const n = nodeCount();
     if (!n) return;
     const amount = wheelAmount(e);
@@ -737,12 +762,12 @@ export function initStrip({ canvas, getShot, getTheme, getMarks, onSelect, onOpe
     interrupt();
     onHover(null); hoverId = null;
     m = { pos: m.pos, vel: 0, snap: null }; // grab the ribbon
-    drag = { x: e.clientX, y: e.clientY, pos: m.pos, samples: [[performance.now(), m.pos]] };
+    drag = { x: e.clientX, y: e.clientY, pos: m.pos, samples: [[performance.now(), m.pos]], orbit: e.altKey || e.shiftKey };
     moved = false;
     canvas.setPointerCapture(e.pointerId);
   });
   canvas.addEventListener("pointermove", (e) => {
-    if (effects && !reduce() && e.pointerType !== "touch") { ptrTarget = normalizePointer(e.clientX, e.clientY, canvas.getBoundingClientRect()); wake(); }
+    if (effects && !reduce()) { ptrTarget = scalePointer(normalizePointer(e.clientX, e.clientY, canvas.getBoundingClientRect()), e.pointerType === "touch" ? TOUCH_GAIN : 1); wake(); } // a touch leans the view less than a mouse
     if (!drag) {
       const r = canvas.getBoundingClientRect();
       const t = hoverTarget(e.clientX - r.left, e.clientY - r.top, cards, dotHits);
@@ -753,6 +778,7 @@ export function initStrip({ canvas, getShot, getTheme, getMarks, onSelect, onOpe
     }
     const dx = e.clientX - drag.x, dy = e.clientY - drag.y;
     if (!moved && Math.hypot(dx, dy) > 5) moved = true;
+    if (moved && drag.orbit) { const o = manualOrbit(dx, dy); yawOff = o.yaw; pitchOff = o.pitch; schedule(); return; } // Alt + drag: orbit the camera, the timeline stays where it is
     if (moved) { // the ribbon slides with the pointer; in arc/loop it also tilts and turns a little
       const r = dragView(mode, drag.pos, dx, dy, nodeCount());
       m = { pos: r.pos, vel: 0, snap: null };
@@ -763,7 +789,7 @@ export function initStrip({ canvas, getShot, getTheme, getMarks, onSelect, onOpe
     }
   });
   const endDrag = () => {
-    if (drag && moved) { // let go: carry the speed on as inertia, then snap
+    if (drag && moved && !drag.orbit) { // let go: carry the speed on as inertia, then snap
       m = reduce() ? stepNodes(m, 0, nodeCount()) : setVelocity(m, releaseVelocity(drag.samples, performance.now()));
     }
     drag = null;
@@ -773,12 +799,16 @@ export function initStrip({ canvas, getShot, getTheme, getMarks, onSelect, onOpe
   canvas.addEventListener("pointerup", endDrag);
   canvas.addEventListener("pointercancel", endDrag);
   canvas.addEventListener("click", (e) => {
-    if (moved) return;
+    if (moved || performance.now() - zoomStamp < 280) return; // a zoom never selects a card
     canvas.focus({ preventScroll: true });
     const id = hit(e.clientX, e.clientY);
     if (id) { const i = nodes.findIndex((x) => x.id === id); if (i >= 0) goto(i); onSelect(id); }
   });
-  canvas.addEventListener("dblclick", (e) => { const id = hit(e.clientX, e.clientY); if (id) onOpen(id); });
+  canvas.addEventListener("dblclick", (e) => {
+    const id = hit(e.clientX, e.clientY);
+    if (id) { onOpen(id); return; }
+    if (zvT.z >= ZV_MAX - 0.02) api.zoomReset(); else api.zoomAt(1.8, e.clientX, e.clientY); // double-click on empty space: zoom into that spot (at the limit: back to the start)
+  });
   canvas.addEventListener("keydown", (e) => {
     const n = nodeCount();
     if (!n) return;
@@ -861,7 +891,19 @@ export function initStrip({ canvas, getShot, getTheme, getMarks, onSelect, onOpe
     },
     isLite: () => lite,
     // zoom: factor > 1 in, < 1 out. Out shows more of the ribbon (up to 300 pages drawn); the focused page stays in view.
-    zoomBy(factor) {
+    // zoom towards a screen point (client px). At 100% zooming OUT shows more of the ribbon (the page window grows); zooming IN while
+    // the window is larger first brings the window back; otherwise the picture scales about the cursor (up to 400%).
+    zoomAt(factor, cx, cy) {
+      zoomStamp = performance.now();
+      if ((factor < 1 && zvT.z <= 1.0001) || (factor > 1 && zoom > 1.0001)) return api.windowZoom(factor);
+      const r = canvas.getBoundingClientRect();
+      zvT = zoomAbout(zvT, factor, cx - r.left, cy - r.top, W, H);
+      wake(); onZoom(zoom, nodes.length, lastTotal);
+      return zvT.z;
+    },
+    zoomBy(factor) { const r = canvas.getBoundingClientRect(); return api.zoomAt(factor, r.left + r.width / 2, r.top + r.height / 2); },
+    getZoomPercent: () => percentOf(zvT.z, zoom),
+    windowZoom(factor) {
       const z = stripZoomBy(zoom, factor);
       if (z === zoom) return zoom;
       const keep = nodes[clamp(Math.round(m.pos), 0, Math.max(0, nodes.length - 1))];
@@ -870,8 +912,8 @@ export function initStrip({ canvas, getShot, getTheme, getMarks, onSelect, onOpe
       onZoom(zoom, nodes.length, lastTotal);
       return zoom;
     },
-    zoomReset() { return zoom === 1 ? 1 : api.zoomBy(1 / zoom); },
-    zoomMax() { return api.zoomBy(zoom / STRIP_ZOOM_MAX); },
+    zoomReset() { zvT = { z: 1, tx: 0, ty: 0 }; zoomStamp = performance.now(); if (zoom !== 1) api.windowZoom(1 / zoom); else { wake(); onZoom(zoom, nodes.length, lastTotal); } return 1; }, // back to the original view
+    zoomMax() { return api.windowZoom(zoom / STRIP_ZOOM_MAX); },
     getZoom: () => zoom,
     setEffects(v) { effects = !!v; slow.reset(); if (effects) fxStart(); else fxStop(); schedule(); },
     isEffects: () => effects,

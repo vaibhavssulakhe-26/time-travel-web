@@ -43,9 +43,9 @@ test("wiring: the Strip leans and shifts its backdrop only with Effects on and m
   const cur = readFileSync(new URL("../dashboard-cursor.js", import.meta.url), "utf8");
   const css = readFileSync(new URL("../dashboard.css", import.meta.url), "utf8");
   const html = readFileSync(new URL("../dashboard.html", import.meta.url), "utf8");
-  assert.match(strip, /effects && !reduce\(\) && e\.pointerType !== "touch"\) \{ ptrTarget = normalizePointer/);
+  assert.match(strip, /if \(effects && !reduce\(\)\) \{ ptrTarget = scalePointer\(normalizePointer\(/);
   assert.match(strip, /const tilt = effects && !reduce\(\) \? tiltFor\(ptr\)/);
-  assert.match(strip, /yawOff: yawOff \+ tilt\.yaw, pitchOff: pitchOff \+ tilt\.pitch/);
+  assert.match(strip, /yawOff: yawOff \+ tilt\.yaw \+ orb\.yaw, pitchOff: pitchOff \+ tilt\.pitch \+ orb\.pitch/);
   assert.match(strip, /ptr\.x === ptrTarget\.x && ptr\.y === ptrTarget\.y/); // the frame loop can go idle again
   assert.match(strip, /pointerleave", \(\) => \{ ptrTarget = \{ x: 0, y: 0 \}/);
   assert.match(cur, /!document\.hidden && \(r\.x !== t\.x/); assert.match(cur, /if \(document\.hidden\) \{ off\(\)/);

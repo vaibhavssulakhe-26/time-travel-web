@@ -22,10 +22,21 @@
         </button>
       </div>
       <button type="button" id="listChip" class="chip" hidden aria-label="List view is open. Close it and return to the Strip">List view <span aria-hidden="true">&#10005;</span></button>
+      <button type="button" id="flatToggle" class="chip" aria-pressed="false" title="Switch to the flat Strip (Flow)" hidden>Flat view</button>
       <span id="treeTools">
         <button type="button" id="zoomOut" title="Zoom out" aria-label="Zoom out">−</button>
         <button type="button" id="zoomIn" title="Zoom in" aria-label="Zoom in">+</button>
         <button type="button" id="fit">Fit</button>
+      </span>
+      <span id="sessionBar" class="sessionBar">
+        <button type="button" id="sessStart" title="Start a named research or study session: full capture while it runs">Start research</button>
+        <span id="sessForm" hidden>
+          <input id="sessName" type="text" maxlength="60" autocomplete="off" placeholder="Session name" aria-label="Session name">
+          <select id="sessType" aria-label="Session type"><option value="research">Research</option><option value="study">Study</option></select>
+          <button type="button" id="sessGo">Start</button>
+          <button type="button" id="sessCancel">Cancel</button>
+        </span>
+        <span id="sessPill" class="chip" role="status" hidden><span id="sessPillName"></span> <button type="button" id="sessStop" title="Stop the session and go back to light tracking">Stop</button></span>
       </span>
       <label class="layoutWrap">Source
         <select id="sourceSel" aria-label="Which pages to show">
@@ -34,14 +45,15 @@
           <option value="sample">Sample</option>
         </select>
       </label>
+      <label class="layoutWrap">Session
+        <select id="sessionSel" aria-label="Which session to show">
+          <option value="all">All</option>
+          <option value="none">No session</option>
+        </select>
+      </label>
       <span id="sourceChip" class="chip" role="status" hidden></span>
       <button type="button" id="hideBtn" aria-pressed="false" title="Blur titles, addresses, text and screenshots of your own pages (sample pages are not affected)">Hide my data: OFF</button>
       <button type="button" id="exitDemoTop" hidden title="Restore the source and layout you had before the demo">Exit demo</button>
-      <label id="layoutWrap" class="layoutWrap">Layout
-        <select id="layoutSel" aria-label="Strip layout" title="Flow: a time line that branches into arcs">
-          <option value="flow" title="Flow: a time line that branches into arcs">Flow</option>
-        </select>
-      </label>
       <button type="button" id="fxToggle" aria-pressed="true" title="Ambient particles, sparkles and glow on the Strip. Turn off if it feels slow.">Effects: ON</button>
       <span class="switchWrap">
         <span id="pauseLabel">Pause tracking</span>
@@ -62,6 +74,8 @@
     <section id="stripView">
       <div class="stripStage">
         <canvas id="stripCanvas" tabindex="0" aria-label="Strip view of your browsing archive. Left and right arrow keys travel along the strip, Enter shows details of the focused page."></canvas>
+        <canvas id="mobiusCanvas" tabindex="0" hidden aria-label="3D Möbius ribbon of your browsing. Scroll to travel through time, drag to orbit, Ctrl and scroll or plus and minus to zoom, arrow keys move between pages, Enter selects, double-click opens the page."></canvas>
+        <canvas id="mobiusHud" aria-hidden="true" hidden></canvas>
         <nav id="monthRail" class="rail" aria-label="Months that contain pages"></nav>
         <div id="branchChip" class="branchChip" role="group" aria-label="Branch" hidden><span id="bcText"></span><button type="button" id="bcBack">Back to trunk</button></div>
         <div id="hoverCard" class="hovercard" role="group" aria-label="Page preview" hidden>
@@ -78,6 +92,12 @@
           <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 6l6 6 6-6"/><path d="M6 12l6 6 6-6"/></svg>
           <span>Scroll to travel through time</span>
           <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 6l6 6 6-6"/><path d="M6 12l6 6 6-6"/></svg>
+        </div>
+        <div id="zoomHud" class="zoomHud" role="group" aria-label="Zoom">
+          <button type="button" id="zmOut" aria-label="Zoom out" title="Zoom out">&minus;</button>
+          <span id="zmPct" role="status" aria-live="polite">100%</span>
+          <button type="button" id="zmIn" aria-label="Zoom in" title="Zoom in">+</button>
+          <button type="button" id="zmReset" title="Reset zoom to the original view">Reset</button>
         </div>
         <p id="stripNote" class="note" hidden></p>
         <p id="zoomNote" class="note zoomnote" role="status" hidden></p>
@@ -113,6 +133,7 @@
 
     <section id="listView" hidden>
       <p id="listNote" class="note" hidden></p>
+      <div id="sessionList" class="sessionList" hidden></div>
       <ul id="list"></ul>
     </section>
 
@@ -160,6 +181,13 @@
   </div>
 
   <div id="toast" class="toast" role="alert" aria-live="assertive" hidden></div>
+
+  <div id="nudge" class="nudge" role="status" hidden>
+    <span id="nudgeText">Looks like research. Start a session?</span>
+    <button type="button" id="nudgeYes">Yes</button>
+    <button type="button" id="nudgeNo">No</button>
+    <button type="button" id="nudgeToday">Not today</button>
+  </div>
 
   <div id="cursorTrail" aria-hidden="true"></div>
   <div id="cursorRing" aria-hidden="true"></div>
@@ -264,6 +292,20 @@
     <pre id="cloudStatus" class="diagText" role="status">Off</pre>
     <p id="cloudHideNote" class="hint">Hide my data only changes what is shown on screen. Sync uploads the real titles and URLs.</p>
     <span id="cloudMsg" class="hint" role="status"></span>
+    </details>
+
+    <details id="trackBox">
+    <summary>Tracking and storage</summary>
+    <label class="hint">Tracking mode
+      <select id="trackMode" aria-label="Tracking mode">
+        <option value="light">Light (default): address, title, time and links only</option>
+        <option value="research">Research: full capture (text, screenshot, search index)</option>
+        <option value="off">Off (same as Pause)</option>
+      </select>
+    </label>
+    <p class="hint">A research or study session turns on the full capture while it runs and returns to light when you stop it. Pages with a password field are never captured.</p>
+    <pre id="storageText" class="diagText" role="status">(open to load)</pre>
+    <p class="hint">Light mode stores no snippets, screenshots or search index. Screenshots are 480 px wide JPEGs (quality 0.6, about 20 to 50 KB each) and are capped at about 300 MB.</p>
     </details>
 
     <details id="leaveBox">

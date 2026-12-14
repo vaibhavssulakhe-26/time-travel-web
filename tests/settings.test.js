@@ -10,9 +10,9 @@ globalThis.chrome = { storage: { local: {
 const { getSettings, setSettings, getEmbedConfig, setEmbedConfig } = await import("../lib/settings.js");
 
 test("recording, exclude list and provider persist and read back", async () => {
-  assert.deepEqual(await getSettings(), { paused: false, excludeUser: [] });
+  assert.deepEqual(await getSettings(), { paused: false, excludeUser: [], trackingMode: "light", activeSession: null });
   await setSettings({ paused: true, excludeUser: ["a.com"] });
-  assert.deepEqual(await getSettings(), { paused: true, excludeUser: ["a.com"] });
+  assert.deepEqual(await getSettings(), { paused: true, excludeUser: ["a.com"], trackingMode: "light", activeSession: null });
   await setEmbedConfig({ provider: "api", baseUrl: "https://p/v1", model: "m", apiKey: "k" });
   assert.deepEqual(await getEmbedConfig(), { provider: "api", baseUrl: "https://p/v1", model: "m", apiKey: "k" });
 });
