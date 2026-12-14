@@ -213,20 +213,3 @@ test("5,000 pages: sessions and layout finish quickly (Node timing only; it does
   assert.ok(tL < 5000 && tS < 2000);
 });
 
-// ---------------- wiring (static checks; the DOM itself is not verified here)
-test("dashboard wiring: legend, bubbles, culling, click-to-zoom, accessible names, dark only", () => {
-  const html = readFileSync(new URL("../dashboard.html", import.meta.url), "utf8");
-  const js = readFileSync(new URL("../dashboard.js", import.meta.url), "utf8");
-  const css = readFileSync(new URL("../dashboard.css", import.meta.url), "utf8");
-  assert.match(html, /id="treeLegend"[^>]*>[\s\S]*?confirmed[\s\S]*?inferred/);
-  assert.match(html, /id="bubbles"/);
-  assert.match(js, /treeMode\(state\.scale\)/); assert.match(js, /visibleClusters\(T\.clusters, viewRect\(state/);
-  assert.match(js, /e\.target\.closest\("\.bubble"\)[\s\S]{0,80}zoomToCluster/);
-  assert.match(js, /b\.type = "button"/); assert.match(js, /aria-label", `\$\{clusterLabel\(c\)\}\. Zoom in/);
-  assert.match(js, /"edge" \+ \(e\.confirmed \? "" : " inferred"\)/);
-  assert.match(css, /\.edge\.inferred\s*\{\s*stroke-dasharray/);
-  assert.match(js, /applyTransform\(true\)/); // animated; applyTransform() itself turns the animation off for reduced motion
-  assert.match(js, /smooth && !reduceMotion\(\)/);
-  assert.match(js, /card\.dataset\.id = n\.id/); // cards still carry the id the click handler uses to open the detail panel
-  assert.ok(!/data-theme|light/i.test(css.slice(css.indexOf("/* Tree: session clusters"))));
-});

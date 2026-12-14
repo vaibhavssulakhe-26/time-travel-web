@@ -400,3 +400,14 @@ summary:focus-visible, input:focus-visible, select:focus-visible, textarea:focus
 #cursorDot.grow { width: 10px; height: 10px; margin: -5px 0 0 -5px; }
 #cursorTrail.grow { width: 66px; height: 66px; margin: -33px 0 0 -33px; opacity: .5; }
 #cursorRing.card { border-color: var(--violet); box-shadow: 0 0 14px var(--violet), inset 0 0 8px var(--violet); }
+
+/* Tree bubbles: circles packed by size; colour from the main domain; labels inside, below, or only in the hover title */
+.bubble { border-radius: 50%; padding: 0; overflow: visible; border-style: solid; border-width: calc(1.5px * var(--inv, 1)); box-shadow: 0 0 calc(14px * var(--inv, 1)) color-mix(in srgb, currentColor 8%, transparent); display: block; }
+.bubble:hover, .bubble:focus-visible { filter: brightness(1.25); outline: calc(2px * var(--inv, 1)) solid var(--accent); outline-offset: calc(2px * var(--inv, 1)); }
+.bubble .bLabel { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 0; width: 100%; height: 100%; padding: 0 12%; pointer-events: none; }
+.bubble .bLabel span { max-width: 100%; font-size: calc(12px * var(--inv, 1)); line-height: 1.25; text-overflow: clip; }
+.bubble[data-label="none"] .bLabel { display: none; }
+.bubble[data-label="below"] .bLabel { position: absolute; left: 50%; top: calc(100% + 3px * var(--inv, 1)); transform: translateX(-50%); width: max-content; height: auto; padding: 0; text-shadow: 0 0 calc(4px * var(--inv, 1)) var(--bg), 0 0 calc(8px * var(--inv, 1)) var(--bg); }
+.treeBack { position: absolute; left: 12px; top: 10px; z-index: 6; }
+.treeBack[hidden], .treeLegend[hidden] { display: none; }
+.clusterBox, .clusterHead { display: none; }

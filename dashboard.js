@@ -11,9 +11,10 @@ import { sheetMaxHeight } from "./lib/sheet.js";
 import { flowNoteVisible } from "./lib/flow.js";
 import { getSettings, setSettings } from "./lib/settings.js";
 import { normalizeUserEntries } from "./lib/exclude.js";
-import { zoomAbout, fitToBounds, fitRect, wheelFactor, stepFactor, stripZoomText } from "./lib/zoom.js";
+import { zoomAbout, fitToBounds, fitRect, wheelFactor, stepFactor, stripZoomText, MIN_ZOOM, MAX_ZOOM } from "./lib/zoom.js";
 import { signature, MAX_NODES } from "./lib/tree.js";
-import { layoutClusters, treeMode, viewRect, visibleClusters, SEMANTIC_ZOOM } from "./lib/treelayout.js";
+import { viewRect } from "./lib/treelayout.js";
+import { layoutBubbles, layoutOpen, visibleCircles, visibleItems, placeLabels, labelLines, bubbleToOpen } from "./lib/bubbles.js";
 import { windowAround } from "./lib/span.js";
 import { initOverview } from "./dashboard-overview.js";
 import { runMigration } from "./lib/migrate.js";
@@ -124,10 +125,11 @@ function makeTile(url, mini = false) {
   return d;
 }
 
-// ---------- tree rendering: session clusters, semantic zoom, viewport culling ----------
-// state.tree holds the clusters (lib/treelayout.js). Zoomed out (below SEMANTIC_ZOOM) each cluster is ONE labelled bubble;
-// zoomed in, its cards and edges are built. Only clusters inside the viewport have DOM; the rest are removed.
-const treeDom = { mode: null, clusters: new Map(), bubbles: new Map() };
+// ---------- tree: a bubble map of sessions; open a bubble to see its pages ----------
+// state.map = circle layout of all sessions (lib/bubbles.js). Map mode draws bubbles only. Opening a bubble (click, Enter, or zooming
+// in on it) replaces the map with that session's pages as a left-to-right tree of cards; Back or Esc returns to the map.
+// Only what is inside the viewport has DOM.
+const treeDom = { key: null, bubbles: new Map(), cards: new Map(), edges: new Map() };
 let treeSyncQueued = false;
 function scheduleTreeSync() {
   if (treeSyncQueued) return;
@@ -135,7 +137,8 @@ function scheduleTreeSync() {
   requestAnimationFrame(() => { treeSyncQueued = false; try { syncTreeDom(); } catch (e) { reportError("tree", e); } });
 }
 function clearTreeDom() {
-  treeDom.clusters.clear(); treeDom.bubbles.clear(); treeDom.mode = null;
+  for (const r of treeDom.cards.values()) { if (r.img) { io.unobserve(r.img); unloadThumb(r.img.dataset.id, r.img); } }
+  treeDom.bubbles.clear(); treeDom.cards.clear(); treeDom.edges.clear(); treeDom.key = null;
   $("cards").textContent = ""; $("edges").textContent = ""; $("bubbles").textContent = "";
 }
 function makeCard(it, L) {
@@ -171,96 +174,129 @@ function makeCard(it, L) {
   if (n.hasShot) io.observe(img);
   return { card, img: n.hasShot ? img : null };
 }
-function clusterLabel(c) { return `${c.date}, ${c.topDomain}, ${c.count} page${c.count === 1 ? "" : "s"}`; }
+const bubbleName = (c) => `${c.date}, ${c.topDomain}, ${c.count} page${c.count === 1 ? "" : "s"}`;
 function buildBubble(c) {
   const b = document.createElement("button");
   b.type = "button";
   b.className = "bubble";
   b.dataset.cluster = c.id;
-  b.style.cssText = `left:${c.x}px;top:${c.y}px;width:${c.w}px;height:${c.h}px`;
-  b.setAttribute("aria-label", `${clusterLabel(c)}. Zoom in to this group`);
-  for (const [cls, text] of [["bDate", c.date], ["bDom", c.topDomain], ["bCount", `${c.count} page${c.count === 1 ? "" : "s"}`]]) {
-    const s = document.createElement("span"); s.className = cls; s.textContent = text; b.append(s);
-  }
+  b.style.cssText = `left:${c.cx - c.r}px;top:${c.cy - c.r}px;width:${2 * c.r}px;height:${2 * c.r}px;background:${c.colors.fill};border-color:${c.colors.outline};color:${c.colors.text}`;
+  b.title = bubbleName(c); // hover shows the full label and the count
+  b.setAttribute("aria-label", `${bubbleName(c)}. Open this group`);
+  const lab = document.createElement("span");
+  lab.className = "bLabel";
+  for (const cls of ["bDate", "bDom", "bCount"]) { const s = document.createElement("span"); s.className = cls; lab.append(s); }
+  b.append(lab);
   return b;
 }
-function buildClusterDom(c, L, pos) {
-  const els = [], imgs = [], paths = [];
-  const box = document.createElement("div");
-  box.className = "clusterBox";
-  box.style.cssText = `left:${c.x}px;top:${c.y}px;width:${c.w}px;height:${c.h}px`;
-  const head = document.createElement("div");
-  head.className = "clusterHead";
-  head.textContent = clusterLabel(c);
-  box.append(head);
-  els.push(box);
-  for (const it of c.items) { const r = makeCard(it, L); els.push(r.card); if (r.img) imgs.push(r.img); }
-  for (const e of c.edges) {
-    const a = pos.get(e.from), b = pos.get(e.to);
-    if (!a || !b) continue;
-    const x1 = a.x + L.cardW, y1 = a.y + L.cardH / 2, x2 = b.x, y2 = b.y + L.cardH / 2;
-    const dx = Math.max(30, Math.abs(x2 - x1) / 2);
-    const p = document.createElementNS(SVG_NS, "path");
-    p.setAttribute("d", `M${x1},${y1} C${x1 + dx},${y1} ${x2 - dx},${y2} ${x2},${y2}`);
-    p.setAttribute("class", "edge" + (e.confirmed ? "" : " inferred")); // solid = confirmed, dashed = inferred
-    p.dataset.from = e.from; p.dataset.to = e.to;
-    paths.push(p);
-  }
-  return { els, imgs, paths };
-}
-function removeClusterDom(rec) {
-  for (const img of rec.imgs) { io.unobserve(img); unloadThumb(img.dataset.id, img); }
-  for (const e of rec.els) e.remove();
-  for (const p of rec.paths) p.remove();
-}
 function syncTreeDom() {
-  const T = state.tree;
-  if (!T || $("treeView").hidden) return;
+  const M = state.map;
+  if (!M || $("treeView").hidden) return;
   const vp = $("viewport").getBoundingClientRect();
   if (!vp.width || !vp.height) return;
   $("world").style.setProperty("--inv", String(Math.min(8, 1 / state.scale))); // bubble text keeps a readable size on screen
-  const mode = treeMode(state.scale);
-  if (mode !== treeDom.mode) { for (const r of treeDom.clusters.values()) removeClusterDom(r); clearTreeDom(); treeDom.mode = mode; }
+  const open = state.open;
+  const key = open ? "open:" + open.id : "map";
+  if (key !== treeDom.key) { clearTreeDom(); treeDom.key = key; $("edges").setAttribute("width", (open ? open.layout : M).width); $("edges").setAttribute("height", (open ? open.layout : M).height); }
+  $("treeBack").hidden = !open;
+  $("treeLegend").hidden = !open;
+  const view = viewRect(state, vp.width, vp.height);
   const margin = 240 / state.scale;
-  const vis = visibleClusters(T.clusters, viewRect(state, vp.width, vp.height), margin);
-  const want = new Set(vis.map((c) => c.id));
-  if (mode === "bubbles") {
+  if (!open) {
+    const vis = visibleCircles(M.circles, view, margin);
+    const want = new Set(vis.map((c) => c.id));
     for (const c of vis) if (!treeDom.bubbles.has(c.id)) { const b = buildBubble(c); $("bubbles").append(b); treeDom.bubbles.set(c.id, b); }
     for (const [id, b] of treeDom.bubbles) if (!want.has(id)) { b.remove(); treeDom.bubbles.delete(id); }
-  } else {
-    for (const c of vis) if (!treeDom.clusters.has(c.id)) {
-      const rec = buildClusterDom(c, T, state.pos);
-      const f = document.createDocumentFragment(); rec.els.forEach((e) => f.append(e)); $("cards").append(f);
-      rec.paths.forEach((p) => $("edges").append(p));
-      treeDom.clusters.set(c.id, rec);
+    // labels: inside when they fit, below when there is free room, otherwise only the hover title and the accessible name
+    const scr = vis.map((c) => ({ id: c.id, x: (c.cx - view.x) * state.scale, y: (c.cy - view.y) * state.scale, rs: c.r * state.scale, lines: labelLines(c) }));
+    const placed = placeLabels(scr, { w: vp.width, h: vp.height });
+    for (const c of vis) {
+      const b = treeDom.bubbles.get(c.id), p = placed.get(c.id);
+      const sig = p.mode + "|" + p.lines.join("|");
+      if (b._sig === sig) continue;
+      b._sig = sig; b.dataset.label = p.mode;
+      const spans = b.firstChild.children;
+      for (let k = 0; k < 3; k++) spans[k].textContent = p.lines[k] || "";
     }
-    for (const [id, rec] of treeDom.clusters) if (!want.has(id)) { removeClusterDom(rec); treeDom.clusters.delete(id); }
+  } else {
+    const L = open.layout;
+    const vis = visibleItems(L.items, view, margin);
+    const want = new Set(vis.map((x) => x.node.id));
+    for (const it of vis) if (!treeDom.cards.has(it.node.id)) { const r = makeCard(it, L); $("cards").append(r.card); treeDom.cards.set(it.node.id, r); }
+    for (const [id, r] of treeDom.cards) if (!want.has(id)) { if (r.img) { io.unobserve(r.img); unloadThumb(id, r.img); } r.card.remove(); treeDom.cards.delete(id); }
+    for (const e of L.edges) {
+      const k = e.from + ">" + e.to, a = open.pos.get(e.from), b = open.pos.get(e.to);
+      const on = want.has(e.from) || want.has(e.to);
+      if (on && !treeDom.edges.has(k) && a && b) {
+        const x1 = a.x + L.cardW, y1 = a.y + L.cardH / 2, x2 = b.x, y2 = b.y + L.cardH / 2;
+        const dx = Math.max(30, Math.abs(x2 - x1) / 2);
+        const p = document.createElementNS(SVG_NS, "path");
+        p.setAttribute("d", `M${x1},${y1} C${x1 + dx},${y1} ${x2 - dx},${y2} ${x2},${y2}`);
+        p.setAttribute("class", "edge" + (e.confirmed ? "" : " inferred")); // solid = confirmed, dashed = inferred
+        p.dataset.from = e.from; p.dataset.to = e.to;
+        $("edges").append(p); treeDom.edges.set(k, p);
+      } else if (!on && treeDom.edges.has(k)) { treeDom.edges.get(k).remove(); treeDom.edges.delete(k); }
+    }
   }
   markSelected(true); // the Strip is not redrawn on every pan frame
   markCompare();
 }
-// A click on a bubble zooms into its cluster (animated unless the user prefers reduced motion).
-function zoomToCluster(id) {
-  if (document.activeElement && document.activeElement.classList && document.activeElement.classList.contains("bubble")) $("viewport").focus({ preventScroll: true }); // the bubble is about to be replaced by cards: keep keyboard focus in the tree
-  const c = state.tree && state.tree.clusters.find((x) => x.id === id);
-  if (!c) return;
+// Open a bubble: the view first sits where the bubble was, then animates to fill the screen (no animation under reduced motion).
+function openCluster(id, { instant = false } = {}) {
+  const c = state.map && state.map.circles.find((x) => x.id === id);
+  if (!c) return false;
+  if (state.open && state.open.id === id) return true;
   const vp = $("viewport").getBoundingClientRect();
-  const v = fitRect(c, vp.width, vp.height, { pad: 48, minScale: SEMANTIC_ZOOM * 1.15, maxScale: 1.1 });
+  const saved = state.open ? state.open.saved : { scale: state.scale, tx: state.tx, ty: state.ty };
+  const layout = layoutOpen(c);
+  const from = { sx: c.cx * state.scale + state.tx, sy: c.cy * state.scale + state.ty, rs: c.r * state.scale };
+  const wasMap = !state.open;
+  state.open = { id, circle: c, layout, pos: new Map(layout.items.map((i) => [i.node.id, i])), saved };
+  state.fitOpen = fitToBounds(layout.width, layout.height, vp.width, vp.height, { pad: 30, maxScale: 1 });
+  if (wasMap && !instant) {
+    const s0 = Math.max(0.02, (2 * from.rs) / Math.max(layout.width, layout.height));
+    state.scale = s0; state.tx = from.sx - (layout.width / 2) * s0; state.ty = from.sy - (layout.height / 2) * s0;
+    applyTransform(false);
+    $("world").getBoundingClientRect(); // make the start position count before the animation
+  }
+  const v = state.fitOpen;
   state.scale = v.scale; state.tx = v.tx; state.ty = v.ty;
+  applyTransform(wasMap && !instant);
+  $("treeBack").focus({ preventScroll: true });
+  return true;
+}
+function closeOpen() {
+  if (!state.open) return false;
+  const { saved, circle } = state.open;
+  const vp = $("viewport").getBoundingClientRect();
+  state.open = null;
+  const from = fitRect({ x: circle.cx - circle.r, y: circle.cy - circle.r, w: 2 * circle.r, h: 2 * circle.r }, vp.width, vp.height, { pad: 40, minScale: MIN_ZOOM, maxScale: MAX_ZOOM });
+  state.scale = from.scale; state.tx = from.tx; state.ty = from.ty;
+  applyTransform(false);
+  $("world").getBoundingClientRect();
+  state.scale = saved.scale; state.tx = saved.tx; state.ty = saved.ty;
   applyTransform(true);
+  const b = treeDom.bubbles.get(circle.id); if (b) b.focus({ preventScroll: true }); else $("viewport").focus({ preventScroll: true });
+  return true;
+}
+// Zooming in on a bubble opens it once it is big enough on screen.
+function maybeOpenByZoom() {
+  if (state.open || !state.map) return;
+  const vp = $("viewport").getBoundingClientRect();
+  if (!vp.width) return;
+  const c = bubbleToOpen(state.map.circles, viewRect(state, vp.width, vp.height), state.scale, vp.width, vp.height);
+  if (c) openCluster(c.id);
 }
 function renderTree() {
-  const L = state.layout;
+  const M = state.map;
   resetThumbs();
   clearTreeDom();
-  $("empty").hidden = L.items.length > 0;
+  $("empty").hidden = M.circles.length > 0;
   const note = $("limitNote");
   note.hidden = state.total <= MAX_NODES;
   note.textContent = `Showing the latest ${MAX_NODES} of ${state.total} pages`;
-  $("edges").setAttribute("width", L.width);
-  $("edges").setAttribute("height", L.height);
-  state.pos = new Map(L.items.map((i) => [i.node.id, i]));
-  state.tree = L;
+  if (state.open && !M.circles.some((c) => c.id === state.open.id)) state.open = null; // the opened session no longer exists
+  if (state.open) { const c = M.circles.find((x) => x.id === state.open.id); const layout = layoutOpen(c); state.open = { ...state.open, circle: c, layout, pos: new Map(layout.items.map((i) => [i.node.id, i])) }; }
   scheduleTreeSync();
 }
 
@@ -350,23 +386,28 @@ function zoomAt(factor, cx, cy) {
   const v = zoomAbout(state, factor, cx, cy);
   state.scale = v.scale; state.tx = v.tx; state.ty = v.ty;
   applyTransform();
+  maybeOpenByZoom();
 }
+// Fit: the whole bubble map, or (when a bubble is open) all of its pages.
 function fit(smooth = true) {
-  const L = state.layout;
+  const L = state.open ? state.open.layout : state.map;
   const vp = $("viewport").getBoundingClientRect();
-  const f = fitToBounds(L ? L.width : 0, L ? L.height : 0, vp.width, vp.height);
+  const f = fitToBounds(L ? L.width : 0, L ? L.height : 0, vp.width, vp.height, { pad: 30, maxScale: state.open ? 1 : 1.2 });
   state.scale = f.scale; state.tx = f.tx; state.ty = f.ty;
   applyTransform(smooth);
 }
 
-// Centre a card in the viewport (zooming in a little if the view is tiny).
+// Show a page: open its bubble if needed, then centre its card (zooming in a little if the view is tiny).
 function centerOn(id) {
-  const it = state.pos.get(id);
-  if (!it || !state.layout) return false;
+  const cid = state.map && state.map.byNode.get(id);
+  if (!cid) return false;
+  if (!state.open || state.open.id !== cid) { if (!openCluster(cid, { instant: true })) return false; }
+  const it = state.open.pos.get(id);
+  if (!it) return false;
   const vp = $("viewport").getBoundingClientRect();
   state.scale = Math.max(state.scale, 0.6);
-  state.tx = vp.width / 2 - (it.x + state.layout.cardW / 2) * state.scale;
-  state.ty = vp.height / 2 - (it.y + state.layout.cardH / 2) * state.scale;
+  state.tx = vp.width / 2 - (it.x + state.open.layout.cardW / 2) * state.scale;
+  state.ty = vp.height / 2 - (it.y + state.open.layout.cardH / 2) * state.scale;
   applyTransform(true);
   return true;
 }
@@ -401,10 +442,16 @@ function initViewport() {
     const r = vp.getBoundingClientRect();
     zoomAt(wheelFactor(e.deltaY, e.deltaMode, e.ctrlKey), e.clientX - r.left, e.clientY - r.top);
   }, { passive: false });
+  $("treeBack").addEventListener("click", () => closeOpen());
+  document.addEventListener("keydown", (e) => { // Esc leaves an opened bubble (unless a panel that Esc closes first is open)
+    if (e.key !== "Escape" || !state.open || state.view !== "tree") return;
+    if (!$("settingsDrawer").hidden || !$("assistPanel").hidden || !$("compare").hidden) return;
+    closeOpen();
+  });
   vp.addEventListener("click", (e) => {
     if (moved) return;
     const bub = e.target.closest(".bubble");
-    if (bub) { zoomToCluster(bub.dataset.cluster); return; }
+    if (bub) { openCluster(bub.dataset.cluster); return; }
     const card = e.target.closest(".card");
     if (card && compare && compare.onPick(card.dataset.id, e)) return;
     if (card) select(card.dataset.id);
@@ -467,7 +514,7 @@ function setView(v, persist = true) {
   const pressed = pressedFor(v); // no icon is highlighted while the List view is open
   for (const b of VIEW_BUTTONS) $(b.id).setAttribute("aria-pressed", String(pressed[b.id]));
   $("listChip").hidden = !listChipVisible(v);
-  if (v === "tree" && !state.fitted && state.layout) { fit(false); state.fitted = true; }
+  if (v === "tree" && !state.fitted && state.map) { fit(false); state.fitted = true; }
   if (v === "tree") scheduleTreeSync();
   if (v === "list") renderList();
   if (strip) { if (v === "strip") strip.redraw(); else strip.release(); }
@@ -492,7 +539,8 @@ async function refresh(force = false) {
   state.nodes = shown;
   state.all = all;
   state.byId = new Map(all.map((n) => [n.id, n]));
-  { const vr = $("viewport").getBoundingClientRect(); state.layout = layoutClusters(shown, { aspect: vr.width && vr.height ? vr.width / vr.height : 1.7 }); }
+  state.map = layoutBubbles(shown);
+  state.pos = state.map.byNode; // node id -> its bubble (membership test for search)
   if (state.selectedId && !state.byId.has(state.selectedId)) state.selectedId = null;
   renderTree();
   updateStripData();

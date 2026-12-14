@@ -73,3 +73,16 @@ test("ribbon thickness: bounded, thinner when far or seen from behind, safe with
   assert.match(strip, /if \(effects && !lite && dark\) \{ \/\/ thickness/);
   assert.match(strip, /pulseWeight\(q\.i, q\.fqr \+ ptr\.x \* 14, 11\)/);
 });
+
+import { dollyFor, MAX_DOLLY } from "../lib/pointer.js";
+test("camera dolly: none at rest, small and bounded when travelling fast, the same both directions, safe with bad input", () => {
+  assert.equal(dollyFor(0), 1);
+  assert.ok(dollyFor(5) < 1 && dollyFor(5) > dollyFor(30));
+  assert.equal(dollyFor(1e6), 1 - MAX_DOLLY);
+  assert.equal(dollyFor(-12), dollyFor(12));       // scrolling back gives the same breathing
+  assert.ok(MAX_DOLLY <= 0.05);
+  for (const bad of [NaN, undefined, null, Infinity]) assert.ok(dollyFor(bad) >= 1 - MAX_DOLLY && dollyFor(bad) <= 1);
+  const strip = readFileSync(new URL("../dashboard-strip.js", import.meta.url), "utf8");
+  assert.match(strip, /focal: fit\.focal \* dolly/); assert.match(strip, /dolly === 1;/);
+  assert.match(strip, /effects && !reduce\(\) && !drag \? dollyFor\(m\.vel\) : 1/);
+});

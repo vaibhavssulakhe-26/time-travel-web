@@ -22,7 +22,7 @@ import { buildFlow, flowGeometry, flowFit, focusWorld, laneStep, branchInfo, dra
 import { composeOpen, isOpenMode, LEADER_MAX } from "./lib/compose.js";
 import { endFade, taperScale, sideFade, bleedU, pulseWeight, edgeThickness } from "./lib/ribbon.js";
 import { windowAround } from "./lib/span.js";
-import { normalizePointer, dampTo, tiltFor, parallax } from "./lib/pointer.js";
+import { normalizePointer, dampTo, tiltFor, parallax, dollyFor } from "./lib/pointer.js";
 import { stripZoomBy, stripCount, STRIP_ZOOM_MAX, wheelFactor } from "./lib/zoom.js";
 import { forkIndexes, hookStrength } from "./lib/hooks.js";
 import { wheelAmount, wheelSteps, dragView, releaseVelocity } from "./lib/input.js";
@@ -51,6 +51,7 @@ export function initStrip({ canvas, getShot, getTheme, getMarks, onSelect, onOpe
   let m = makeMotion(0);     // phase: pos (float node index), vel (nodes/s), snap
   let mode = normalizeLayout(layoutIn);
   let yawOff = 0, pitchOff = 0; // tilt added by dragging; eases back to 0
+  let dolly = 1; // camera scale while travelling fast (1 = rest); eases back when you stop
   let ptr = { x: 0, y: 0 }, ptrTarget = { x: 0, y: 0 }; // pointer position (-1..1), damped: the ribbon leans and the backdrop shifts a little
   let jump = null, intro = null;
   let lastReported = NaN;
@@ -211,8 +212,9 @@ export function initStrip({ canvas, getShot, getTheme, getMarks, onSelect, onOpe
     }
     if (!drag) { yawOff = relax(yawOff, dt); pitchOff = relax(pitchOff, dt); }
     ptr = { x: dampTo(ptr.x, ptrTarget.x, dt), y: dampTo(ptr.y, ptrTarget.y, dt) };
+    dolly = dampTo(dolly, effects && !reduce() && !drag ? dollyFor(m.vel) : 1, dt, 3.5);
   }
-  const isIdle = () => !jump && !intro && isMotionIdle(m) && (drag || (yawOff === 0 && pitchOff === 0)) && ptr.x === ptrTarget.x && ptr.y === ptrTarget.y;
+  const isIdle = () => !jump && !intro && isMotionIdle(m) && (drag || (yawOff === 0 && pitchOff === 0)) && ptr.x === ptrTarget.x && ptr.y === ptrTarget.y && dolly === 1;
   function wake() {
     if (loopRaf || document.hidden || failed) return;
     lastT = performance.now();
@@ -280,7 +282,7 @@ export function initStrip({ canvas, getShot, getTheme, getMarks, onSelect, onOpe
     const bleed = mode === "flow" || mode === "line"; // Flow: one continuous ribbon that runs past both canvas edges (no end caps, no fade-out ends)
     if (bleed) { const e = bleedU(W, fit.focal / DIST, LINE_LEN); win = { u0: win.u0 - e, len: win.len + 2 * e }; }
     const tilt = effects && !reduce() ? tiltFor(ptr) : { yaw: 0, pitch: 0 }; // the ribbon leans towards the pointer
-    const view = cameraFor({ mode, uf, W, RH, focal: fit.focal, yawOff: yawOff + tilt.yaw, pitchOff: pitchOff + tilt.pitch, dist: DIST, R, centre: flowOn ? geomFit.centre : null, focusWorld: flowOn ? focusWorld(geom, m.pos) : null, cy: comp ? comp.cy : null, lockY: !!comp }); // pans sideways by at most 15%
+    const view = cameraFor({ mode, uf, W, RH, focal: fit.focal * dolly, yawOff: yawOff + tilt.yaw, pitchOff: pitchOff + tilt.pitch, dist: DIST, R, centre: flowOn ? geomFit.centre : null, focusWorld: flowOn ? focusWorld(geom, m.pos) : null, cy: comp ? comp.cy : null, lockY: !!comp }); // pans sideways by at most 15%
     const cam = view.cam;
     const ax = view.focus.x, ay = view.focus.y; // where the focus point is on screen
     const ribbons = [];
