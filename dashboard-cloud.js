@@ -2,12 +2,13 @@
 import { getAllNodes, shotStats } from "./lib/db.js";
 import { getSettings } from "./lib/settings.js";
 import { syncCounts, CloudError } from "./lib/cloud.js";
-import { cloud, cloudAvailable, chromeStore, acceptConsent, disconnect, deleteMyCloudData, setPaused, kickSync } from "./lib/cloudsync.js";
+import { cloud, cloudAvailable, chromeStore, acceptConsent, disconnect, deleteMyCloudData, setPaused, kickSync, enableEncryption, unlockEncryption, disableEncryption, encryptionState } from "./lib/cloudsync.js";
 import { formatBytes } from "./lib/storage.js";
 
 const $ = (id) => document.getElementById(id);
 const fmt = (t) => (t ? new Date(t).toLocaleString() : "never");
-const reason = (e) => (e instanceof CloudError ? ({ offline: "No internet connection.", auth: "Not allowed. Check the Firestore rules.", signin: "Please sign in.", consent: "Enable cloud sync first.", config: "Cloud sync is not set up.", input: e.message }[e.kind] || e.message) : "Something went wrong.");
+// Messages are fixed texts: a server reason (unknown email, wrong password, token, project id) is never shown.
+const reason = (e) => (e instanceof CloudError ? ({ offline: "No internet connection.", auth: e.message, signin: "Please sign in.", consent: "Enable cloud sync first.", config: "Cloud sync is not set up.", input: e.message, ratelimit: "Too many attempts. Try again later." }[e.kind] || "Something went wrong. Try again later.") : "Something went wrong.");
 
 export function initCloud({ getHide = () => false } = {}) {
   const msg = (t) => { $("cloudMsg").textContent = t || ""; };
@@ -23,6 +24,14 @@ export function initCloud({ getHide = () => false } = {}) {
     $("cloudIn").hidden = !(on && st.auth);
     $("cloudWho").textContent = st.auth ? st.auth.email : "";
     $("cloudPause").textContent = st.paused ? "Resume" : "Pause";
+    $("cloudVerify").hidden = !(on && st.auth);
+    if (on && st.auth) cloud().verificationStatus().then((v) => { $("cloudVerifyText").textContent = v === true ? "Email verified: yes" : v === false ? "Email verified: no" : "Email verified: unknown"; $("cloudVerifySend").hidden = v === true; }).catch(() => { $("cloudVerifyText").textContent = "Email verified: unknown"; });
+    if (on && st.auth) {
+      const es = await encryptionState();
+      $("cloudEncOn").hidden = es.on; $("cloudEncUnlock").hidden = !(es.on && !es.unlocked); $("cloudEncOff").hidden = !es.on;
+      $("cloudPassphrase").hidden = es.on && es.unlocked;
+      $("cloudEncState").textContent = !es.on ? "Encryption is off." : es.unlocked ? "Encryption is on and unlocked for this session." : "Encryption is on but locked: enter the passphrase to sync.";
+    }
     $("cloudHideNote").style.fontWeight = getHide() ? "700" : "";
     const { cloudStatus } = await chrome.storage.local.get("cloudStatus");
     let line = !available ? "Off (not configured)" : !on ? "Off" : !st.auth ? "Signed out" : st.paused ? "Paused" : (cloudStatus && cloudStatus.text) || "Starting";
@@ -42,6 +51,12 @@ export function initCloud({ getHide = () => false } = {}) {
   $("cloudSignUp").addEventListener("click", guard(async () => { await cloud().signUp(...creds()); await after(); }));
   $("cloudSignIn").addEventListener("click", guard(async () => { await cloud().signIn(...creds()); await after(); }));
   $("cloudReset").addEventListener("click", guard(async () => { await cloud().sendPasswordReset($("cloudEmail").value.trim()); msg("If that email has an account, a reset link was sent."); }));
+  $("cloudVerifySend").addEventListener("click", guard(async () => { await cloud().sendVerifyEmail(); msg("If your email can receive it, a verification link was sent."); }));
+  const pass = () => { const v = $("cloudPassphrase").value; return v; };
+  $("cloudEncOn").addEventListener("click", guard(async () => { try { await enableEncryption(pass()); $("cloudPassphrase").value = ""; msg("Encryption is on. Remember the passphrase: it cannot be recovered."); } catch (e) { msg(e && e.kind === "weak" ? e.message : "Could not turn on encryption."); } }));
+  $("cloudEncUnlock").addEventListener("click", guard(async () => { const ok = await unlockEncryption(pass()); $("cloudPassphrase").value = ""; msg(ok ? "Unlocked." : "That passphrase does not match."); }));
+  $("cloudEncOff").addEventListener("click", guard(async () => { await disableEncryption(); msg("Encryption is off. Pages will upload again without encryption."); }));
+  setInterval(() => { encryptionState().then((es) => { if (es.on && es.unlocked) kickSync().catch(() => {}); }).catch(() => {}); }, 60000); // new pages while the dashboard stays open
   $("cloudSignOut").addEventListener("click", guard(async () => { await cloud().signOut(); }));
   $("cloudDisconnect").addEventListener("click", guard(async () => { await disconnect(); msg("Disconnected. Your local pages are untouched."); }));
   $("cloudPause").addEventListener("click", guard(async () => { await setPaused(!(await chromeStore.get()).paused); }));

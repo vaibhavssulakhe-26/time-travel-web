@@ -20,7 +20,10 @@ import { tileSpec } from "./lib/tile.js";
 import { hoverTarget } from "./lib/hover.js";
 import { buildFlow, flowGeometry, flowFit, focusWorld, laneStep, branchInfo, drawnBranches, geometryPoints } from "./lib/flow.js";
 import { composeOpen, isOpenMode, LEADER_MAX } from "./lib/compose.js";
-import { endFade, taperScale, sideFade, bleedU } from "./lib/ribbon.js";
+import { endFade, taperScale, sideFade, bleedU, pulseWeight, edgeThickness } from "./lib/ribbon.js";
+import { windowAround } from "./lib/span.js";
+import { normalizePointer, dampTo, tiltFor, parallax } from "./lib/pointer.js";
+import { stripZoomBy, stripCount, STRIP_ZOOM_MAX, wheelFactor } from "./lib/zoom.js";
 import { forkIndexes, hookStrength } from "./lib/hooks.js";
 import { wheelAmount, wheelSteps, dragView, releaseVelocity } from "./lib/input.js";
 
@@ -34,7 +37,7 @@ const FX_INTERVAL_MS = 66; // ~15 fps for ambient particles
 let ACCENT = "#ff9f2e"; // amber, overwritten each frame from the --amber CSS variable
 const reduce = () => matchMedia("(prefers-reduced-motion: reduce)").matches;
 
-export function initStrip({ canvas, getShot, getTheme, getMarks, onSelect, onOpen, onFail, onEffectsOff = () => {}, effects: effectsOn = true, layout: layoutIn = "loop", onTravel = () => {}, onHover = () => {}, onBranch = () => {} }) {
+export function initStrip({ canvas, getShot, getTheme, getMarks, onSelect, onOpen, onFail, onZoom = () => {}, effects: effectsOn = true, layout: layoutIn = "loop", onTravel = () => {}, onHover = () => {}, onBranch = () => {} }) {
   let ctx = null;
   try { ctx = canvas.getContext("2d"); } catch { ctx = null; }
   if (!ctx) return null;
@@ -48,6 +51,7 @@ export function initStrip({ canvas, getShot, getTheme, getMarks, onSelect, onOpe
   let m = makeMotion(0);     // phase: pos (float node index), vel (nodes/s), snap
   let mode = normalizeLayout(layoutIn);
   let yawOff = 0, pitchOff = 0; // tilt added by dragging; eases back to 0
+  let ptr = { x: 0, y: 0 }, ptrTarget = { x: 0, y: 0 }; // pointer position (-1..1), damped: the ribbon leans and the backdrop shifts a little
   let jump = null, intro = null;
   let lastReported = NaN;
   let W = 0, H = 0, dpr = 1;
@@ -64,6 +68,10 @@ export function initStrip({ canvas, getShot, getTheme, getMarks, onSelect, onOpe
   let particles = makeParticles(80, 23);
   let fxTimer = 0, lastFx = 0;
   const slow = makeSlowDetector(30, 30);
+  let zoom = 1, lastAll = [], lastTotal = 0, lastAnchor = null; // zoom 1 = the usual 60 pages; zooming out shows more of the ribbon
+  let api = null; // the object returned below (the wheel handler uses it)
+  let calm = 0; // consecutive fast frames while in lite mode
+  let lite = false; // slow drawing lowers the cost (fewer particles and segments); it never changes the user's Effects setting
   const timing = { n: 0, sum: 0, max: 0, all: 0 };
   const TIMING_LOG = (() => { try { return localStorage.getItem("ttw.timing") === "1"; } catch { return false; } })();
   const bitmaps = new Map();
@@ -133,13 +141,15 @@ export function initStrip({ canvas, getShot, getTheme, getMarks, onSelect, onOpe
     const mx = (W * (BD_M - 1)) / 2, my = (H * (BD_M - 1)) / 2;
     const frac = nodes.length > 1 ? m.pos / (nodes.length - 1) : 0.5;
     const dr = effects ? driftOffset(tSec) : { x: 0, y: 0 };
-    const px = -yawOff * 40 - (frac - 0.5) * 50 + dr.x, py = -pitchOff * 40 + dr.y;
+    const par = effects && !reduce() ? parallax(ptr, 1, 14) : { x: 0, y: 0 }; // the backdrop moves a little against the pointer
+    const px = -yawOff * 40 - (frac - 0.5) * 50 + dr.x + par.x, py = -pitchOff * 40 + dr.y + par.y;
     ctx.globalAlpha = 1;
     ctx.drawImage(bd.c, -mx + clamp(px, -mx, mx), -my + clamp(py, -my, my));
   }
   function drawEmbers(dark, col, tSec) { // floating embers: recoloured particles, screen space, behind the ribbon
     ctx.save();
     particles.forEach((p, i) => {
+      if (lite && i % 2) return; // cheaper: half the embers
       const e = emberAt(p, tSec, W, H, i);
       ctx.globalAlpha = e.a * (dark ? 0.9 : 0.55);
       ctx.fillStyle = e.warm ? col.amber : col.violet;
@@ -162,11 +172,8 @@ export function initStrip({ canvas, getShot, getTheme, getMarks, onSelect, onOpe
       console.log(`[strip] avg draw ${(timing.sum / timing.n).toFixed(2)} ms over ${timing.n} frames (max ${timing.max.toFixed(1)} ms)`);
       timing.n = 0; timing.sum = 0; timing.max = 0;
     }
-    if (effects && slow.push(ms)) { // 30 slow frames in a row: drop the extras
-      effects = false; slow.reset(); fxStop();
-      onEffectsOff();
-      schedule();
-    }
+    if (!lite && slow.push(ms)) { lite = true; slow.reset(); calm = 0; schedule(); } // 30 slow frames in a row: draw a cheaper version
+    else if (lite) { calm = ms < 12 ? calm + 1 : 0; if (calm >= 600) { lite = false; calm = 0; } } // a long calm stretch brings the full look back
   }
 
   // ambient particles: own throttled timer, not a rAF loop
@@ -203,8 +210,9 @@ export function initStrip({ canvas, getShot, getTheme, getMarks, onSelect, onOpe
       m = stepMotion(m, dt, n, reduce());
     }
     if (!drag) { yawOff = relax(yawOff, dt); pitchOff = relax(pitchOff, dt); }
+    ptr = { x: dampTo(ptr.x, ptrTarget.x, dt), y: dampTo(ptr.y, ptrTarget.y, dt) };
   }
-  const isIdle = () => !jump && !intro && isMotionIdle(m) && (drag || (yawOff === 0 && pitchOff === 0));
+  const isIdle = () => !jump && !intro && isMotionIdle(m) && (drag || (yawOff === 0 && pitchOff === 0)) && ptr.x === ptrTarget.x && ptr.y === ptrTarget.y;
   function wake() {
     if (loopRaf || document.hidden || failed) return;
     lastT = performance.now();
@@ -271,7 +279,8 @@ export function initStrip({ canvas, getShot, getTheme, getMarks, onSelect, onOpe
     W_HALF = fit.w;
     const bleed = mode === "flow" || mode === "line"; // Flow: one continuous ribbon that runs past both canvas edges (no end caps, no fade-out ends)
     if (bleed) { const e = bleedU(W, fit.focal / DIST, LINE_LEN); win = { u0: win.u0 - e, len: win.len + 2 * e }; }
-    const view = cameraFor({ mode, uf, W, RH, focal: fit.focal, yawOff, pitchOff, dist: DIST, R, centre: flowOn ? geomFit.centre : null, focusWorld: flowOn ? focusWorld(geom, m.pos) : null, cy: comp ? comp.cy : null, lockY: !!comp }); // pans sideways by at most 15%
+    const tilt = effects && !reduce() ? tiltFor(ptr) : { yaw: 0, pitch: 0 }; // the ribbon leans towards the pointer
+    const view = cameraFor({ mode, uf, W, RH, focal: fit.focal, yawOff: yawOff + tilt.yaw, pitchOff: pitchOff + tilt.pitch, dist: DIST, R, centre: flowOn ? geomFit.centre : null, focusWorld: flowOn ? focusWorld(geom, m.pos) : null, cy: comp ? comp.cy : null, lockY: !!comp }); // pans sideways by at most 15%
     const cam = view.cam;
     const ax = view.focus.x, ay = view.focus.y; // where the focus point is on screen
     const ribbons = [];
@@ -287,16 +296,16 @@ export function initStrip({ canvas, getShot, getTheme, getMarks, onSelect, onOpe
     let stubs = [];
     let main;
     if (flowOn) {
-      main = addRibbon(-1, (u, s2) => geom.trunk.point(win.u0 + u * win.len, s2), win.u0, win.len, clamp(Math.round(SEGMENTS * win.len), 60, SEGMENTS * 4), false, 1, false, bleed);
+      main = addRibbon(-1, (u, s2) => geom.trunk.point(win.u0 + u * win.len, s2), win.u0, win.len, clamp(Math.round(SEGMENTS * win.len * (lite ? 0.5 : 1)), 60, SEGMENTS * 4), false, 1, false, bleed);
       const drawn = drawnBranches(flow, fIdx);
       for (const rb of geom.ribbons) {
         if (drawn.has(rb.id)) addRibbon(rb.id, (u, s2) => rb.point(rb.u0 + u * (rb.u1 - rb.u0), s2), rb.u0, rb.u1 - rb.u0, clamp(Math.round(SEGMENTS * (rb.u1 - rb.u0)), 24, 200), false, rb.id === focusRibbon ? 1 : 0.62, true);
         else stubs.push(rb);
       }
     } else {
-      main = addRibbon(-2, (u, s2) => ribbonPoint(mode, win.u0 + u * win.len, s2, R), win.u0, win.len, bleed ? clamp(Math.round(SEGMENTS * win.len), 60, SEGMENTS * 4) : SEGMENTS, mode === "loop", 1, false, bleed);
+      main = addRibbon(-2, (u, s2) => ribbonPoint(mode, win.u0 + u * win.len, s2, R), win.u0, win.len, bleed ? clamp(Math.round(SEGMENTS * win.len * (lite ? 0.5 : 1)), 60, SEGMENTS * 4) : Math.round(SEGMENTS * (lite ? 0.5 : 1)), mode === "loop", 1, false, bleed);
     }
-    const strands = effects && !reduce(); // strand texture: off when Effects is off or motion is reduced
+    const strands = effects && !reduce() && !lite; // strand texture: off when Effects is off or motion is reduced
     const quads = main.quads;
     const SEG_MAIN = main.segs;
     const fq = clamp(Math.round(((uf - win.u0) / win.len) * SEG_MAIN), 0, SEG_MAIN - 1); // main quad nearest the focus (watermark)
@@ -338,7 +347,8 @@ export function initStrip({ canvas, getShot, getTheme, getMarks, onSelect, onOpe
     const inWin = (uw) => uw >= win.u0 && uw <= win.u0 + win.len;
     const facingAt = (uw) => quads[clamp(Math.floor(((uw - win.u0) / win.len) * SEG_MAIN), 0, SEG_MAIN - 1)].facing;
     if (effects) {
-      for (const sp of SPARKLES) {
+      for (const [si, sp] of SPARKLES.entries()) {
+        if (lite && si % 3) continue; // cheaper: a third of the sparkles
         const uw = uWorld(sp.t);
         if (!inWin(uw)) continue;
         const p = cam.project(pointOn(uw, sp.u * W_HALF));
@@ -393,6 +403,12 @@ export function initStrip({ canvas, getShot, getTheme, getMarks, onSelect, onOpe
         const light = (dark ? mix(14 + 10 * f, 28 + 18 * f) : mix(30 + 8 * f, 40 + 12 * f)) * (0.62 + 0.38 * dm);
         const sat = dark ? mix(60, 78) : 84;
         ctx.globalAlpha = ef; // opaque fills (translucent only in the faded ends)
+        if (effects && !lite && dark) { // thickness: a darker copy of the quad just below it shows as the ribbon's underside
+          const th = edgeThickness(f, fr);
+          ctx.globalAlpha = 0.85 * ef; ctx.fillStyle = `hsl(${hue} 55% ${3 + 4 * fr}%)`;
+          ctx.beginPath(); ctx.moveTo(A0.x, A0.y + th); ctx.lineTo(A1.x, A1.y + th); ctx.lineTo(B1.x, B1.y + th); ctx.lineTo(B0.x, B0.y + th); ctx.closePath(); ctx.fill();
+          ctx.globalAlpha = ef;
+        }
         const lerp2 = (p, r, t) => [p.x + (r.x - p.x) * t, p.y + (r.y - p.y) * t];
         for (const [lo, hi, dl] of [[0, 1, 0], [0.2, 0.8, dark ? 9 : 7], [0.38, 0.62, dark ? 8 : 6]]) {
           const g = dl * (0.35 + 0.65 * fr);
@@ -412,6 +428,13 @@ export function initStrip({ canvas, getShot, getTheme, getMarks, onSelect, onOpe
           ctx.beginPath();
           for (const o of STRAND_OFFSETS) { ctx.moveTo(a0.x + (b0.x - a0.x) * o, a0.y + (b0.y - a0.y) * o); ctx.lineTo(a1.x + (b1.x - a1.x) * o, a1.y + (b1.y - a1.y) * o); }
           ctx.stroke(); ctx.lineCap = "round";
+        }
+        if (effects && !lite && fr > 0.15) { // light that travels with the timeline position (and leans towards the pointer): cyan band across the ribbon
+          const pw = pulseWeight(q.i, q.fqr + ptr.x * 14, 11);
+          if (pw > 0.03) {
+            ctx.globalAlpha = pw * 0.3 * fr * f * dm * ef; ctx.fillStyle = `hsl(192 100% ${dark ? 72 : 55}%)`;
+            ctx.beginPath(); ctx.moveTo(A0.x, A0.y); ctx.lineTo(A1.x, A1.y); ctx.lineTo(B1.x, B1.y); ctx.lineTo(B0.x, B0.y); ctx.closePath(); ctx.fill();
+          }
         }
         const wA = Math.max(0, 1 - Math.abs(q.i - q.fqr) / 46); // warm amber glow on the edge near the focus
         if (wA > 0.02) {
@@ -689,6 +712,7 @@ export function initStrip({ canvas, getShot, getTheme, getMarks, onSelect, onOpe
   // and shift+wheel all add velocity. The page itself never scrolls here.
   canvas.addEventListener("wheel", (e) => {
     e.preventDefault();
+    if (e.ctrlKey) { api.zoomBy(wheelFactor(e.deltaY, e.deltaMode, true)); return; } // pinch or Ctrl+wheel zooms; the plain wheel still travels through time
     const n = nodeCount();
     if (!n) return;
     const amount = wheelAmount(e);
@@ -716,6 +740,7 @@ export function initStrip({ canvas, getShot, getTheme, getMarks, onSelect, onOpe
     canvas.setPointerCapture(e.pointerId);
   });
   canvas.addEventListener("pointermove", (e) => {
+    if (effects && !reduce() && e.pointerType !== "touch") { ptrTarget = normalizePointer(e.clientX, e.clientY, canvas.getBoundingClientRect()); wake(); }
     if (!drag) {
       const r = canvas.getBoundingClientRect();
       const t = hoverTarget(e.clientX - r.left, e.clientY - r.top, cards, dotHits);
@@ -772,7 +797,7 @@ export function initStrip({ canvas, getShot, getTheme, getMarks, onSelect, onOpe
     else if (e.key === "End") { e.preventDefault(); goto(n - 1); }
     else if (e.key === "Enter" || e.key === " ") { e.preventDefault(); interrupt(); onSelect(nodes[clamp(Math.round(m.pos), 0, n - 1)].id); }
   });
-  canvas.addEventListener("pointerleave", () => { if (hoverId) { hoverId = null; schedule(); onHover(null); } });
+  canvas.addEventListener("pointerleave", () => { ptrTarget = { x: 0, y: 0 }; wake(); if (hoverId) { hoverId = null; schedule(); onHover(null); } });
   canvas.addEventListener("focus", () => { kbHover = canvas.matches(":focus-visible"); schedule(); wake(); });
   canvas.addEventListener("blur", () => { kbHover = false; schedule(); });
 
@@ -797,16 +822,18 @@ export function initStrip({ canvas, getShot, getTheme, getMarks, onSelect, onOpe
   window.addEventListener("focus", () => { schedule(); fxStart(); });
   window.addEventListener("blur", fxStop);
 
-  return {
-    setNodes(all, totalCount) {
+  api = {
+    setNodes(all, totalCount, anchor = null, keepId = null) {
+      lastAll = all; lastTotal = totalCount; lastAnchor = anchor;
       const atNewest = !nodes.length || m.pos >= nodes.length - 1 - 1e-6;
-      nodes = stripNodes(all, STRIP_MAX_NODES);
+      nodes = windowAround(all, anchor, stripCount(zoom)); // the newest 60 (more when zoomed out), or the window around the chosen time
       index = new Map(nodes.map((x) => [x.id, x]));
       total = totalCount;
       for (const id of [...bitmaps.keys()]) if (!index.has(id)) { bitmaps.get(id).close(); bitmaps.delete(id); }
       flow = buildFlow(nodes); geom = flowGeometry(flow, nodes.length); geomFit = null; lastBranchKey = ""; geomVersion++; compCache = null;
       intro = null; jump = null;
-      m = makeMotion(nodes.length ? (atNewest ? nodes.length - 1 : clamp(Math.round(m.pos), 0, nodes.length - 1)) : 0);
+      const keepAt = keepId ? nodes.findIndex((x) => x.id === keepId) : -1;
+      m = makeMotion(nodes.length ? (keepAt >= 0 ? keepAt : atNewest ? nodes.length - 1 : clamp(Math.round(m.pos), 0, nodes.length - 1)) : 0);
       lastReported = NaN;
       schedule(); fxStart();
     },
@@ -830,6 +857,20 @@ export function initStrip({ canvas, getShot, getTheme, getMarks, onSelect, onOpe
       wake();
       return true;
     },
+    isLite: () => lite,
+    // zoom: factor > 1 in, < 1 out. Out shows more of the ribbon (up to 300 pages drawn); the focused page stays in view.
+    zoomBy(factor) {
+      const z = stripZoomBy(zoom, factor);
+      if (z === zoom) return zoom;
+      const keep = nodes[clamp(Math.round(m.pos), 0, Math.max(0, nodes.length - 1))];
+      zoom = z;
+      api.setNodes(lastAll, lastTotal, lastAnchor, keep ? keep.id : null);
+      onZoom(zoom, nodes.length, lastTotal);
+      return zoom;
+    },
+    zoomReset() { return zoom === 1 ? 1 : api.zoomBy(1 / zoom); },
+    zoomMax() { return api.zoomBy(zoom / STRIP_ZOOM_MAX); },
+    getZoom: () => zoom,
     setEffects(v) { effects = !!v; slow.reset(); if (effects) fxStart(); else fxStop(); schedule(); },
     isEffects: () => effects,
     getTiming(reset = false) { const r = { frames: timing.all, avgMs: timing.n ? timing.sum / timing.n : 0, maxMs: timing.max }; if (reset) { timing.n = 0; timing.sum = 0; timing.max = 0; } return r; },
@@ -845,4 +886,5 @@ export function initStrip({ canvas, getShot, getTheme, getMarks, onSelect, onOpe
     capped: () => total > nodes.length,
     release() { fxStop(); if (loopRaf) { cancelAnimationFrame(loopRaf); loopRaf = 0; } dropBitmaps(); },
   };
+  return api;
 }

@@ -42,13 +42,12 @@ test("a hover card taller than planned (summary shown) still ends up fully visib
 const lum = (hex) => { const [r, g, b] = [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16) / 255).map((c) => (c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4)); return 0.2126 * r + 0.7152 * g + 0.0722 * b; };
 const ratio = (a, b) => { const [x, y] = [lum(a), lum(b)].sort((p, q) => q - p); return (x + 0.05) / (y + 0.05); };
 function vars(block) { const o = {}; for (const m of block.matchAll(/--([a-z-]+):\s*(#[0-9a-f]{6})\b/gi)) o[m[1]] = m[2]; return o; }
-const light = vars(css.slice(css.indexOf(":root {"), css.indexOf("}", css.indexOf(":root {"))));
-const dark = vars(css.slice(css.indexOf(':root[data-theme="dark"] {'), css.indexOf("}", css.indexOf(':root[data-theme="dark"] {'))));
-test("text colours reach 4.5:1 on every surface in the light and dark themes", () => {
-  for (const [name, t] of [["light", light], ["dark", dark]]) {
-    for (const fg of ["ink", "ink-dim", "teal", "accent", "bad", "ok"]) for (const bg of ["bg", "panel", "card"]) {
-      assert.ok(ratio(t[fg], t[bg]) >= 4.5, `${name}: --${fg} on --${bg} = ${ratio(t[fg], t[bg]).toFixed(2)}`);
-    }
+const dark = vars(css.slice(css.indexOf(":root {"), css.indexOf("}", css.indexOf(":root {"))));
+test("the dashboard is dark only, and its text colours reach 4.5:1 on every surface", () => {
+  assert.ok(!/data-theme|prefers-color-scheme/.test(css), "no theme switching in the CSS");
+  assert.match(css, /color-scheme:\s*dark/); assert.ok(!/color-scheme:\s*light/.test(css));
+  for (const fg of ["ink", "ink-dim", "teal", "accent", "bad", "ok"]) for (const bg of ["bg", "panel", "card"]) {
+    assert.ok(ratio(dark[fg], dark[bg]) >= 4.5, `--${fg} on --${bg} = ${ratio(dark[fg], dark[bg]).toFixed(2)}`);
   }
 });
 
@@ -57,7 +56,7 @@ test("every icon-only button has an accessible name", () => {
     const text = m[2].replace(/<svg[\s\S]*?<\/svg>/g, "").replace(/<[^>]+>/g, "").replace(/&[a-z#0-9]+;/gi, "").trim();
     if (!text && !/\bhidden\b/.test(m[1])) assert.match(m[1], /aria-label="[^"]+"|aria-labelledby="[^"]+"/, "icon-only button without a name: " + m[1].slice(0, 80));
   }
-  for (const id of ["viewStrip", "viewTree", "assistBtn", "gear", "theme"]) assert.match(html, new RegExp(`id="${id}"[^>]*aria-label="[^"]+"`));
+  for (const id of ["viewStrip", "viewTree", "assistBtn", "gear"]) assert.match(html, new RegExp(`id="${id}"[^>]*aria-label="[^"]+"`));
 });
 
 test("responsive: breakpoints for 1024 and 768 exist, the detail panel stacks, the drawer fits", () => {

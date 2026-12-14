@@ -1,0 +1,48 @@
+rules_version = '2';
+// Time-Travel Web: publish these rules yourself in the Firebase console (Firestore > Rules).
+// Each signed-in user may read and write ONLY their own documents under users/{uid}/..., and only the fields below.
+// Keep this file in step with lib/cloud.js (PAGE_FIELDS); a test compares the two.
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function owner(uid) { return request.auth != null && request.auth.uid == uid; }
+
+    function validPage(pageId) {
+      let d = request.resource.data;
+      return d.keys().hasOnly(['id', 'url', 'title', 'domain', 'visitedAt', 'parentId', 'parentConfidence', 'navType', 'tabId', 'enc'])
+        && d.keys().hasAll(['id', 'url', 'title', 'visitedAt'])
+        && d.id is string && d.id == pageId && d.id.size() <= 100
+        && d.url is string && d.url.size() <= 8192
+        && d.title is string && d.title.size() <= 4096
+        && d.visitedAt is int
+        && (!('domain' in d) || d.domain == null || (d.domain is string && d.domain.size() <= 255))
+        && (!('parentId' in d) || d.parentId == null || (d.parentId is string && d.parentId.size() <= 100))
+        && (!('parentConfidence' in d) || d.parentConfidence == null || (d.parentConfidence is string && d.parentConfidence.size() <= 16))
+        && (!('navType' in d) || d.navType == null || (d.navType is string && d.navType.size() <= 24))
+        && (!('tabId' in d) || d.tabId == null || d.tabId is int)
+        && (!('enc' in d) || d.enc is bool);
+    }
+
+    function validConsent() {
+      let d = request.resource.data;
+      return d.keys().hasOnly(['version', 'acceptedAt', 'syncEnabled'])
+        && d.keys().hasAll(['version', 'acceptedAt', 'syncEnabled'])
+        && d.version is int && d.acceptedAt is int && d.syncEnabled is bool;
+    }
+
+    match /users/{uid}/pages/{pageId} {
+      allow read, delete: if owner(uid);
+      allow create, update: if owner(uid) && validPage(pageId);
+    }
+
+    match /users/{uid}/meta/consent {
+      allow read: if owner(uid);
+      allow create, update: if owner(uid) && validConsent();
+    }
+
+    // everything else is closed
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

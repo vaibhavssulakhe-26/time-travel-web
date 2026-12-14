@@ -89,3 +89,17 @@ Setup: open `chrome://extensions`, load unpacked, reload the extension after eac
 66. Pause: new pages stay Pending; Resume: they upload.
 67. Delete my cloud data (type DELETE): pages collection empty, `meta/consent` still there, sync paused.
 68. Sign out / Disconnect: tokens gone from the panel; local pages remain.
+
+## J. All years, search, privacy (Prompt 6; needs a real browser)
+69. Prepare demo: the year overview shows about three years; click a year and a month: the Strip and Tree move there; "All time" returns to the newest pages.
+70. Search 1 to 3 words from a page title: that page is first, matched words are highlighted, and "matched in ..." appears.
+71. Settings > What leaves your device: the table matches what you see in Cloud sync.
+72. Visit a page with ?utm_source=x and a #access_token=y fragment: the stored address has neither.
+73. Cloud sync: password under 10 characters is refused on sign-up; a wrong sign-in shows only a generic message; the verification status shows.
+74. Publish firestore.rules in the Firebase console, then upload a page: it works; encryption on: url/title in the console start with "v1.".
+
+## K. Dark only, Tree clusters, zoom, lighting (needs a real browser)
+75. No theme button; Effects ON and Hide OFF on a fresh profile; turn Effects OFF, reload: it stays OFF.
+76. Strip: Ctrl+wheel out shows more pages ("Zoomed out: N of M pages"); the plain wheel still travels.
+77. Tree with sample data: bubbles at first view, click one to zoom in; legend visible; Esc and card click still work.
+78. Strip with Effects ON: a cyan light sits at the focused page and moves with the wheel; the ribbon leans a little towards the pointer; reduced motion removes the lean.

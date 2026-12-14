@@ -84,7 +84,7 @@ test("no consent: fetch is called zero times for every operation", async () => {
   let calls = 0;
   const fetchFn = async () => { calls++; return ok(); };
   const c = createCloud({ fetchFn, config: CFG, store: memStore() });
-  for (const f of [() => c.signUp("a@b.co", "secret1"), () => c.signIn("a@b.co", "secret1"), () => c.sendPasswordReset("a@b.co"), () => c.uploadPages([node()]), () => c.writeConsent(), () => c.deleteCloudPages(), () => c.refresh(), () => c.sendVerifyEmail()]) {
+  for (const f of [() => c.signUp("a@b.co", "secret1secret"), () => c.signIn("a@b.co", "secret1"), () => c.sendPasswordReset("a@b.co"), () => c.uploadPages([node()]), () => c.writeConsent(), () => c.deleteCloudPages(), () => c.refresh(), () => c.sendVerifyEmail()]) {
     await assert.rejects(f, (e) => e instanceof CloudError && ["consent", "signin"].includes(e.kind));
   }
   assert.equal(calls, 0);
@@ -115,12 +115,12 @@ test("sign up / sign in store only idToken, refreshToken, uid, email; never the 
   const store = memStore({ consent: consented });
   const fetchFn = async (url, init) => { seen.push({ url, init }); return ok({ idToken: "ID", refreshToken: "RT", localId: "U", email: "a@b.co", expiresIn: "3600", extra: "no" }); };
   const c = createCloud({ fetchFn, config: CFG, store });
-  await c.signUp("a@b.co", "hunter22");
+  await c.signUp("a@b.co", "hunter2222!22!");
   assert.match(seen[0].url, /^https:\/\/identitytoolkit\.googleapis\.com\/v1\/accounts:signUp\?key=test-key$/);
-  await c.signIn("a@b.co", "hunter22");
+  await c.signIn("a@b.co", "hunter2222!22!");
   assert.match(seen[1].url, /accounts:signInWithPassword/);
   assert.deepEqual(store.peek().auth, { idToken: "ID", refreshToken: "RT", uid: "U", email: "a@b.co" });
-  assert.ok(!JSON.stringify(store.peek()).includes("hunter22"));
+  assert.ok(!JSON.stringify(store.peek()).includes("hunter2222!22!"));
   await assert.rejects(() => c.signIn("bad", "x"), (e) => e.kind === "input");
 });
 

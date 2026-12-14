@@ -43,7 +43,6 @@
         </select>
       </label>
       <button type="button" id="fxToggle" aria-pressed="true" title="Ambient particles, sparkles and glow on the Strip. Turn off if it feels slow.">Effects: ON</button>
-      <button type="button" id="theme" title="Switch theme" aria-label="Switch theme">☾</button>
       <span class="switchWrap">
         <span id="pauseLabel">Pause tracking</span>
         <button type="button" id="pause" class="switch" role="switch" aria-checked="false" aria-labelledby="pauseLabel" title="Stop recording new pages (the toolbar badge shows OFF while paused)"><span class="knob"></span></button>
@@ -81,6 +80,7 @@
           <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 6l6 6 6-6"/><path d="M6 12l6 6 6-6"/></svg>
         </div>
         <p id="stripNote" class="note" hidden></p>
+        <p id="zoomNote" class="note zoomnote" role="status" hidden></p>
         <p id="fxNote" class="note fxnote" role="status" hidden></p>
         <p id="flowNote" class="note flownote" role="status" hidden>No branches yet. Open a link in a new tab, or load sample data.</p>
       </div>
@@ -102,7 +102,9 @@
         <div id="world">
           <svg id="edges" xmlns="http://www.w3.org/2000/svg"></svg>
           <div id="cards"></div>
+          <div id="bubbles"></div>
         </div>
+        <p id="treeLegend" class="treeLegend"><span class="lgLine solid" aria-hidden="true"></span> confirmed link <span class="lgLine dashed" aria-hidden="true"></span> inferred link</p>
         <p id="empty" class="empty" hidden>No pages recorded yet. Browse a few normal pages and they will appear here.</p>
         <p id="limitNote" class="note" hidden></p>
       </div>
@@ -158,7 +160,9 @@
 
   <div id="toast" class="toast" role="alert" aria-live="assertive" hidden></div>
 
+  <div id="cursorTrail" aria-hidden="true"></div>
   <div id="cursorRing" aria-hidden="true"></div>
+  <div id="cursorDot" aria-hidden="true"></div>
 
   <aside id="settingsDrawer" class="drawer" role="dialog" aria-modal="false" aria-labelledby="drawerTitle" hidden>
     <div class="drawerBar"><h2 id="drawerTitle">Settings</h2><button type="button" id="drawerClose" aria-label="Close settings">Close (Esc)</button></div>
@@ -172,7 +176,7 @@
 
     <details id="dataTools">
     <summary>Demo data: import and sample</summary>
-    <p class="hint">Import adds titles and URLs only (no screenshots, no text) from the last 30 days of Chrome history (max 300), skipping the exclude list. Sample data is invented, fake pages for demos and is always labelled SAMPLE.</p>
+    <p class="hint">Import adds titles and URLs only (no screenshots, no text) from all the history Chrome still has (up to 5000 pages), skipping the exclude list. Sample data is invented, fake pages for demos and is always labelled SAMPLE.</p>
     <button type="button" id="importHistory">Import from Chrome history</button>
     <button type="button" id="loadSample">Load sample data</button>
     <button type="button" id="removeSample">Remove sample data</button>
@@ -232,16 +236,26 @@
     </div>
     <div id="cloudAuth" hidden>
       <input id="cloudEmail" type="email" autocomplete="username" placeholder="Email" aria-label="Email">
-      <input id="cloudPass" type="password" autocomplete="current-password" placeholder="Password (6+ characters)" aria-label="Password">
+      <input id="cloudPass" type="password" autocomplete="current-password" placeholder="Password (10+ characters)" aria-label="Password">
       <button type="button" id="cloudSignUp">Sign up</button>
       <button type="button" id="cloudSignIn">Sign in</button>
       <button type="button" id="cloudReset">Reset password</button>
     </div>
     <div id="cloudIn" hidden>
       <p class="hint">Signed in as <strong id="cloudWho"></strong></p>
+      <p id="cloudVerify" class="hint" hidden><span id="cloudVerifyText">Email verified: checking</span> <button type="button" id="cloudVerifySend">Send verification email</button></p>
       <button type="button" id="cloudPause">Pause</button>
       <button type="button" id="cloudSignOut">Sign out</button>
       <button type="button" id="cloudDisconnect">Disconnect</button>
+      <div id="cloudEnc" class="clearbox">
+        <p><strong>Encrypt with passphrase (optional):</strong> the address and title are encrypted on this computer (AES-256-GCM, key from your passphrase) before upload. The website name is not uploaded in that mode.</p>
+        <p class="warn">If you forget the passphrase, the cloud copy cannot be read, and nobody can recover it for you. The passphrase is never stored or uploaded. Encrypted sync runs only while this dashboard is open and unlocked.</p>
+        <input id="cloudPassphrase" type="password" autocomplete="new-password" placeholder="Passphrase (12+ characters)" aria-label="Encryption passphrase">
+        <button type="button" id="cloudEncOn">Turn on encryption</button>
+        <button type="button" id="cloudEncUnlock" hidden>Unlock</button>
+        <button type="button" id="cloudEncOff" hidden>Turn off encryption</button>
+        <span id="cloudEncState" class="hint" role="status"></span>
+      </div>
       <p class="hint">Delete my cloud data removes only your uploaded pages from the cloud. Type <strong>DELETE</strong> to confirm.</p>
       <input id="cloudDelInput" type="text" autocomplete="off" spellcheck="false" aria-label="Type DELETE to confirm" placeholder="Type DELETE">
       <button type="button" id="cloudDelete" class="danger" disabled>Delete my cloud data</button>
@@ -249,6 +263,11 @@
     <pre id="cloudStatus" class="diagText" role="status">Off</pre>
     <p id="cloudHideNote" class="hint">Hide my data only changes what is shown on screen. Sync uploads the real titles and URLs.</p>
     <span id="cloudMsg" class="hint" role="status"></span>
+    </details>
+
+    <details id="leaveBox">
+    <summary>What leaves your device</summary>
+    <div id="leaveBody"></div>
     </details>
 
     <details id="plansBox">
@@ -346,6 +365,7 @@
       <div class="sheetBar"><span>Search results</span><button type="button" id="sheetClose" title="Hide the results (Esc)">Close (Esc)</button></div>
       <div id="searchResults" hidden></div>
     </div>
+    <nav id="yearOverview" class="yearBar" aria-label="All years overview: click a year or month to jump there"></nav>
     <div class="searchRow">
       <svg class="sparkle" viewBox="0 0 24 24" width="26" height="26" aria-hidden="true"><path d="M12 2l2.2 6.3L21 10l-6.8 1.7L12 18l-2.2-6.3L3 10l6.8-1.7z" fill="currentColor"/><path d="M19 15l.9 2.3 2.3.9-2.3.9-.9 2.3-.9-2.3-2.3-.9 2.3-.9z" fill="currentColor"/></svg>
       <input id="q" type="search" placeholder="Ask your history, e.g. the book I looked at two months ago" autocomplete="off">

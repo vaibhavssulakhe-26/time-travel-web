@@ -8,6 +8,8 @@ import { logEvent, errText } from "./lib/diaglog.js";
 import { kickIndexer } from "./lib/indexer.js";
 import { kickSync } from "./lib/cloudsync.js";
 import { canCapture, markCapture } from "./lib/throttle.js";
+import { cleanUrl } from "./lib/urlclean.js";
+import { redactText } from "./lib/redact.js";
 
 const DASHBOARD = "dashboard.html";
 const COLLECT_DELAY_MS = 1200; // let the page settle before reading/capturing
@@ -148,7 +150,7 @@ async function recordTab(tabId) {
   const nav = navInfo[tabId] && sameUrl(navInfo[tabId].url, page.url) && Date.now() - navInfo[tabId].at <= OPENER_TTL_MS ? navInfo[tabId] : null;
   const nodeId = crypto.randomUUID();
   const res = resolveParent({
-    url: page.url, last, opener: tabOpener[tabId] || null, now: Date.now(), nodeId,
+    url: cleanUrl(page.url), last, opener: tabOpener[tabId] || null, now: Date.now(), nodeId,
     transitionType: nav ? nav.transitionType : null, qualifiers: nav ? nav.qualifiers : [], navAt: nav ? nav.at : undefined,
   });
   if (nav) { delete navInfo[tabId]; await chrome.storage.session.set({ navInfo }); } // each commit is used once
@@ -156,7 +158,7 @@ async function recordTab(tabId) {
     // Reload / SPA re-render of the same URL: refresh, never add a node.
     const node = await getNode(res.updateNodeId);
     if (node) {
-      const patch = refreshPatch(node, page);
+      const patch = refreshPatch(node, { title: redactText(page.title), snippet: redactText(page.snippet) }); // redacted like the first save, so a reload never writes raw text
       if (Object.keys(patch).length) await updateNodeFields(node.id, patch);
       tabLast[tabId] = { ...last, at: Date.now() };
       await chrome.storage.session.set({ tabLast });
@@ -169,10 +171,10 @@ async function recordTab(tabId) {
   const { parentId, parentConfidence, navType } = res;
   const node = {
     id: nodeId,
-    url: page.url,
-    title: page.title || page.url,
+    url: cleanUrl(page.url), // tracking parameters, credentials and token fragments never reach storage
+    title: redactText(page.title) || cleanUrl(page.url),
     time: Date.now(),
-    snippet: page.snippet || "",
+    snippet: redactText(page.snippet || ""), // emails, phone/card-like numbers and token-like strings are masked before storing
     parentId,
     parentConfidence,
     navType,
@@ -188,7 +190,7 @@ async function recordTab(tabId) {
   kickSync().catch(() => {}); // cloud sync: a no-op unless the user opted in and signed in
   console.log("[ttw] saved node | shot:", shotStatus);
   if (!shot) logEvent("capture", "saved without screenshot: " + shotStatus);
-  if (/^skipped: (tab not active|throttled)/.test(shotStatus)) await setPending(tabId, { nodeId: node.id, url: node.url });
+  if (/^skipped: (tab not active|throttled)/.test(shotStatus)) await setPending(tabId, { nodeId: node.id, url: page.url }); // the tab's own address (the stored one is cleaned)
 
   const fresh = await tabState();
   fresh.tabLast[tabId] = { id: node.id, url: node.url, at: Date.now(), parentId, parentConfidence };
@@ -235,7 +237,7 @@ chrome.tabs.onUpdated.addListener((tabId, info, tab) => {
     if ((await getSettings()).paused) return;
     const { tabLast } = await tabState();
     const last = tabLast[tabId];
-    if (last && sameUrl(last.url, tab.url) && !tab.incognito) await updateNodeFields(last.id, { title: info.title });
+    if (last && sameUrl(last.url, cleanUrl(tab.url)) && !tab.incognito) await updateNodeFields(last.id, { title: redactText(info.title) });
   });
 });
 

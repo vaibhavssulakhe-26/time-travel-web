@@ -11,10 +11,14 @@ import { sheetMaxHeight } from "./lib/sheet.js";
 import { flowNoteVisible } from "./lib/flow.js";
 import { getSettings, setSettings } from "./lib/settings.js";
 import { normalizeUserEntries } from "./lib/exclude.js";
-import { zoomAbout, fitToBounds, wheelFactor, stepFactor } from "./lib/zoom.js";
-import { limitNodes, layoutTree, signature, MAX_NODES } from "./lib/tree.js";
+import { zoomAbout, fitToBounds, fitRect, wheelFactor, stepFactor, stripZoomText } from "./lib/zoom.js";
+import { signature, MAX_NODES } from "./lib/tree.js";
+import { layoutClusters, treeMode, viewRect, visibleClusters, SEMANTIC_ZOOM } from "./lib/treelayout.js";
+import { windowAround } from "./lib/span.js";
+import { initOverview } from "./dashboard-overview.js";
+import { runMigration } from "./lib/migrate.js";
 import { historyToNodes } from "./lib/importer.js";
-import { generateSamples } from "./lib/sample.js";
+import { generateYearSamples } from "./lib/sample.js";
 import { initSearch } from "./dashboard-search.js";
 import { initCompare } from "./dashboard-compare.js";
 import { initStrip } from "./dashboard-strip.js";
@@ -33,32 +37,15 @@ const SVG_NS = "http://www.w3.org/2000/svg";
 const POLL_MS = 3000;
 
 const state = {
-  ctx: { on: false, ids: null, title: "" },
+  ctx: { on: false, ids: null, title: "" }, anchor: null, // anchor: null = All time, newest pages in view; a time = the window around it
   nodes: [], all: [], pos: new Map(), found: new Set(), byId: new Map(), layout: null, sig: "", total: 0,
   raw: [], visible: [], rawById: new Map(), source: "all", hide: false, demo: NO_DEMO,
   selectedId: null, view: "strip", scale: 1, tx: 0, ty: 0, fitted: false,
 };
 
-// ---------- settings: recording toggle, exclude list, theme ----------
-function applyTheme(theme) {
-  const eff = theme || (matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
-  if (theme) document.documentElement.dataset.theme = theme;
-  else delete document.documentElement.dataset.theme;
-  $("theme").textContent = eff === "dark" ? "☀" : "☾"; // shows the theme you will switch to
-  $("theme").title = eff === "dark" ? "Switch to light theme" : "Switch to dark theme";
-  state.effTheme = eff;
-  if (strip) strip.redraw();
-}
-
+// ---------- settings: recording toggle, exclude list (the dashboard is dark only) ----------
 async function initSettings() {
   const s = await getSettings();
-  applyTheme(s.theme);
-  $("theme").addEventListener("click", async () => {
-    const next = state.effTheme === "dark" ? "light" : "dark";
-    await setSettings({ theme: next });
-    applyTheme(next);
-  });
-
   const pause = $("pause"); // "Pause tracking" switch: on = paused (same stored setting; the toolbar badge follows it)
   const show = (paused) => { pause.setAttribute("aria-checked", String(!!paused)); };
   show(s.paused);
@@ -137,76 +124,147 @@ function makeTile(url, mini = false) {
   return d;
 }
 
-// ---------- tree rendering ----------
+// ---------- tree rendering: session clusters, semantic zoom, viewport culling ----------
+// state.tree holds the clusters (lib/treelayout.js). Zoomed out (below SEMANTIC_ZOOM) each cluster is ONE labelled bubble;
+// zoomed in, its cards and edges are built. Only clusters inside the viewport have DOM; the rest are removed.
+const treeDom = { mode: null, clusters: new Map(), bubbles: new Map() };
+let treeSyncQueued = false;
+function scheduleTreeSync() {
+  if (treeSyncQueued) return;
+  treeSyncQueued = true;
+  requestAnimationFrame(() => { treeSyncQueued = false; try { syncTreeDom(); } catch (e) { reportError("tree", e); } });
+}
+function clearTreeDom() {
+  treeDom.clusters.clear(); treeDom.bubbles.clear(); treeDom.mode = null;
+  $("cards").textContent = ""; $("edges").textContent = ""; $("bubbles").textContent = "";
+}
+function makeCard(it, L) {
+  const n = it.node;
+  const card = document.createElement("div");
+  card.className = "card";
+  card.dataset.id = n.id;
+  card.style.cssText = `left:${it.x}px;top:${it.y}px;width:${L.cardW}px;height:${L.cardH}px`;
+  const img = document.createElement("img");
+  img.className = "thumb";
+  img.alt = "";
+  img.draggable = false;
+  img.dataset.id = n.id;
+  img.dataset.shot = n.hasShot ? "1" : "0";
+  const title = document.createElement("div");
+  title.className = "title";
+  title.textContent = n.title || n.url;
+  title.title = n.title || n.url;
+  const meta = document.createElement("div");
+  meta.className = "meta";
+  const dom = document.createElement("span");
+  dom.className = "dom";
+  dom.textContent = domainOf(n.url);
+  meta.append(timeShort(n.time) + " · ", dom);
+  if (n.sample || n.imported) {
+    const b = document.createElement("span");
+    b.className = "badge" + (n.sample ? " sample" : "");
+    b.textContent = n.sample ? "SAMPLE" : "IMPORTED";
+    card.append(b);
+  }
+  if (state.found.has(n.id)) card.classList.add("found");
+  card.append(n.hasShot ? img : makeTile(n.url), title, meta);
+  if (n.hasShot) io.observe(img);
+  return { card, img: n.hasShot ? img : null };
+}
+function clusterLabel(c) { return `${c.date}, ${c.topDomain}, ${c.count} page${c.count === 1 ? "" : "s"}`; }
+function buildBubble(c) {
+  const b = document.createElement("button");
+  b.type = "button";
+  b.className = "bubble";
+  b.dataset.cluster = c.id;
+  b.style.cssText = `left:${c.x}px;top:${c.y}px;width:${c.w}px;height:${c.h}px`;
+  b.setAttribute("aria-label", `${clusterLabel(c)}. Zoom in to this group`);
+  for (const [cls, text] of [["bDate", c.date], ["bDom", c.topDomain], ["bCount", `${c.count} page${c.count === 1 ? "" : "s"}`]]) {
+    const s = document.createElement("span"); s.className = cls; s.textContent = text; b.append(s);
+  }
+  return b;
+}
+function buildClusterDom(c, L, pos) {
+  const els = [], imgs = [], paths = [];
+  const box = document.createElement("div");
+  box.className = "clusterBox";
+  box.style.cssText = `left:${c.x}px;top:${c.y}px;width:${c.w}px;height:${c.h}px`;
+  const head = document.createElement("div");
+  head.className = "clusterHead";
+  head.textContent = clusterLabel(c);
+  box.append(head);
+  els.push(box);
+  for (const it of c.items) { const r = makeCard(it, L); els.push(r.card); if (r.img) imgs.push(r.img); }
+  for (const e of c.edges) {
+    const a = pos.get(e.from), b = pos.get(e.to);
+    if (!a || !b) continue;
+    const x1 = a.x + L.cardW, y1 = a.y + L.cardH / 2, x2 = b.x, y2 = b.y + L.cardH / 2;
+    const dx = Math.max(30, Math.abs(x2 - x1) / 2);
+    const p = document.createElementNS(SVG_NS, "path");
+    p.setAttribute("d", `M${x1},${y1} C${x1 + dx},${y1} ${x2 - dx},${y2} ${x2},${y2}`);
+    p.setAttribute("class", "edge" + (e.confirmed ? "" : " inferred")); // solid = confirmed, dashed = inferred
+    p.dataset.from = e.from; p.dataset.to = e.to;
+    paths.push(p);
+  }
+  return { els, imgs, paths };
+}
+function removeClusterDom(rec) {
+  for (const img of rec.imgs) { io.unobserve(img); unloadThumb(img.dataset.id, img); }
+  for (const e of rec.els) e.remove();
+  for (const p of rec.paths) p.remove();
+}
+function syncTreeDom() {
+  const T = state.tree;
+  if (!T || $("treeView").hidden) return;
+  const vp = $("viewport").getBoundingClientRect();
+  if (!vp.width || !vp.height) return;
+  $("world").style.setProperty("--inv", String(Math.min(8, 1 / state.scale))); // bubble text keeps a readable size on screen
+  const mode = treeMode(state.scale);
+  if (mode !== treeDom.mode) { for (const r of treeDom.clusters.values()) removeClusterDom(r); clearTreeDom(); treeDom.mode = mode; }
+  const margin = 240 / state.scale;
+  const vis = visibleClusters(T.clusters, viewRect(state, vp.width, vp.height), margin);
+  const want = new Set(vis.map((c) => c.id));
+  if (mode === "bubbles") {
+    for (const c of vis) if (!treeDom.bubbles.has(c.id)) { const b = buildBubble(c); $("bubbles").append(b); treeDom.bubbles.set(c.id, b); }
+    for (const [id, b] of treeDom.bubbles) if (!want.has(id)) { b.remove(); treeDom.bubbles.delete(id); }
+  } else {
+    for (const c of vis) if (!treeDom.clusters.has(c.id)) {
+      const rec = buildClusterDom(c, T, state.pos);
+      const f = document.createDocumentFragment(); rec.els.forEach((e) => f.append(e)); $("cards").append(f);
+      rec.paths.forEach((p) => $("edges").append(p));
+      treeDom.clusters.set(c.id, rec);
+    }
+    for (const [id, rec] of treeDom.clusters) if (!want.has(id)) { removeClusterDom(rec); treeDom.clusters.delete(id); }
+  }
+  markSelected(true); // the Strip is not redrawn on every pan frame
+  markCompare();
+}
+// A click on a bubble zooms into its cluster (animated unless the user prefers reduced motion).
+function zoomToCluster(id) {
+  if (document.activeElement && document.activeElement.classList && document.activeElement.classList.contains("bubble")) $("viewport").focus({ preventScroll: true }); // the bubble is about to be replaced by cards: keep keyboard focus in the tree
+  const c = state.tree && state.tree.clusters.find((x) => x.id === id);
+  if (!c) return;
+  const vp = $("viewport").getBoundingClientRect();
+  const v = fitRect(c, vp.width, vp.height, { pad: 48, minScale: SEMANTIC_ZOOM * 1.15, maxScale: 1.1 });
+  state.scale = v.scale; state.tx = v.tx; state.ty = v.ty;
+  applyTransform(true);
+}
 function renderTree() {
   const L = state.layout;
   resetThumbs();
-  const cards = $("cards");
-  const edges = $("edges");
-  cards.textContent = "";
-  edges.textContent = "";
+  clearTreeDom();
   $("empty").hidden = L.items.length > 0;
   const note = $("limitNote");
   note.hidden = state.total <= MAX_NODES;
   note.textContent = `Showing the latest ${MAX_NODES} of ${state.total} pages`;
-
-  edges.setAttribute("width", L.width);
-  edges.setAttribute("height", L.height);
-  const pos = new Map(L.items.map((i) => [i.node.id, i]));
-  state.pos = pos;
-  for (const e of L.edges) {
-    const a = pos.get(e.from), b = pos.get(e.to);
-    if (!a || !b) continue;
-    const x1 = a.x + L.cardW, y1 = a.y + L.cardH / 2, x2 = b.x, y2 = b.y + L.cardH / 2;
-    const dx = Math.max(30, (x2 - x1) / 2);
-    const p = document.createElementNS(SVG_NS, "path");
-    p.setAttribute("d", `M${x1},${y1} C${x1 + dx},${y1} ${x2 - dx},${y2} ${x2},${y2}`);
-    p.setAttribute("class", "edge");
-    p.dataset.from = e.from;
-    p.dataset.to = e.to;
-    edges.append(p);
-  }
-
-  const frag = document.createDocumentFragment();
-  for (const it of L.items) {
-    const n = it.node;
-    const card = document.createElement("div");
-    card.className = "card";
-    card.dataset.id = n.id;
-    card.style.cssText = `left:${it.x}px;top:${it.y}px;width:${L.cardW}px;height:${L.cardH}px`;
-    const img = document.createElement("img");
-    img.className = "thumb";
-    img.alt = "";
-    img.draggable = false;
-    img.dataset.id = n.id;
-    img.dataset.shot = n.hasShot ? "1" : "0";
-    const title = document.createElement("div");
-    title.className = "title";
-    title.textContent = n.title || n.url;
-    title.title = n.title || n.url;
-    const meta = document.createElement("div");
-    meta.className = "meta";
-    const dom = document.createElement("span");
-    dom.className = "dom";
-    dom.textContent = domainOf(n.url);
-    meta.append(timeShort(n.time) + " · ", dom);
-    if (n.sample || n.imported) {
-      const b = document.createElement("span");
-      b.className = "badge" + (n.sample ? " sample" : "");
-      b.textContent = n.sample ? "SAMPLE" : "IMPORTED";
-      card.append(b);
-    }
-    if (state.found.has(n.id)) card.classList.add("found");
-    card.append(n.hasShot ? img : makeTile(n.url), title, meta);
-    frag.append(card);
-    if (n.hasShot) io.observe(img);
-  }
-  cards.append(frag);
-  markSelected();
-  markCompare();
+  $("edges").setAttribute("width", L.width);
+  $("edges").setAttribute("height", L.height);
+  state.pos = new Map(L.items.map((i) => [i.node.id, i]));
+  state.tree = L;
+  scheduleTreeSync();
 }
 
-function markSelected() {
+function markSelected(skipStrip = false) {
   for (const c of document.querySelectorAll(".card.selected, #list li.selected")) c.classList.remove("selected");
   for (const e of document.querySelectorAll(".edge.hot")) e.classList.remove("hot");
   if (!state.selectedId) return;
@@ -216,7 +274,7 @@ function markSelected() {
   for (const e of document.querySelectorAll(".edge")) {
     if (e.dataset.to === state.selectedId || e.dataset.from === state.selectedId) e.classList.add("hot");
   }
-  if (strip) strip.redraw();
+  if (strip && !skipStrip) strip.redraw();
 }
 function markCompare() { if (compare) compare.refresh(); }
 
@@ -286,6 +344,7 @@ function applyTransform(smooth = false) {
   const w = $("world");
   w.classList.toggle("smooth", smooth && !reduceMotion());
   w.style.transform = `translate(${state.tx}px,${state.ty}px) scale(${state.scale})`;
+  scheduleTreeSync(); // build or drop clusters for the new view
 }
 function zoomAt(factor, cx, cy) {
   const v = zoomAbout(state, factor, cx, cy);
@@ -344,6 +403,8 @@ function initViewport() {
   }, { passive: false });
   vp.addEventListener("click", (e) => {
     if (moved) return;
+    const bub = e.target.closest(".bubble");
+    if (bub) { zoomToCluster(bub.dataset.cluster); return; }
     const card = e.target.closest(".card");
     if (card && compare && compare.onPick(card.dataset.id, e)) return;
     if (card) select(card.dataset.id);
@@ -353,9 +414,10 @@ function initViewport() {
     if (card) openPage(card.dataset.id);
   });
   const center = () => { const r = vp.getBoundingClientRect(); return [r.width / 2, r.height / 2]; };
-  $("zoomIn").addEventListener("click", () => zoomAt(stepFactor(1), ...center()));
-  $("zoomOut").addEventListener("click", () => zoomAt(stepFactor(-1), ...center()));
-  $("fit").addEventListener("click", () => fit(true));
+  const onStrip = () => state.view === "strip" && strip;
+  $("zoomIn").addEventListener("click", () => { if (onStrip()) strip.zoomBy(stepFactor(1)); else zoomAt(stepFactor(1), ...center()); });
+  $("zoomOut").addEventListener("click", () => { if (onStrip()) strip.zoomBy(stepFactor(-1)); else zoomAt(stepFactor(-1), ...center()); });
+  $("fit").addEventListener("click", () => { if (onStrip()) strip.zoomMax(); else fit(true); }); // Strip: show as much of the ribbon as can be drawn
 
   $("list").addEventListener("click", (e) => {
     const li = e.target.closest("li");
@@ -399,13 +461,14 @@ function setView(v, persist = true) {
   $("stripView").hidden = v !== "strip";
   $("treeView").hidden = v !== "tree";
   $("listView").hidden = v !== "list";
-  $("treeTools").hidden = v !== "tree";
+  $("treeTools").hidden = v === "list"; // zoom buttons: the Tree zooms, the Strip/Flow zooms out to show more of the ribbon
   $("fxToggle").hidden = v !== "strip";
   $("layoutWrap").hidden = v !== "strip" || LAYOUT_OPTIONS.length <= 1; // with one layout left there is nothing to choose
   const pressed = pressedFor(v); // no icon is highlighted while the List view is open
   for (const b of VIEW_BUTTONS) $(b.id).setAttribute("aria-pressed", String(pressed[b.id]));
   $("listChip").hidden = !listChipVisible(v);
   if (v === "tree" && !state.fitted && state.layout) { fit(false); state.fitted = true; }
+  if (v === "tree") scheduleTreeSync();
   if (v === "list") renderList();
   if (strip) { if (v === "strip") strip.redraw(); else strip.release(); }
 }
@@ -418,8 +481,8 @@ async function refresh(force = false) {
   const raw = await getAllNodes();
   const visible = sourceFilter(raw, state.source); // Source filter: applies to every view, the rail, counts, search and compare
   const all = maskAll(visible, state.hide); // "Hide my data": masked copies feed everything that is drawn
-  const shown = limitNodes(all);
-  const sig = signature(shown) + "/" + all.length + "/" + state.source + "/" + state.hide + "/" + raw.length;
+  const shown = windowAround(all, state.anchor, MAX_NODES); // a drawing window only: no data is dropped
+  const sig = signature(shown) + "/" + state.anchor + "/" + all.length + "/" + state.source + "/" + state.hide + "/" + raw.length;
   if (!force && sig === state.sig) return;
   state.sig = sig;
   state.raw = raw;
@@ -429,10 +492,11 @@ async function refresh(force = false) {
   state.nodes = shown;
   state.all = all;
   state.byId = new Map(all.map((n) => [n.id, n]));
-  state.layout = layoutTree(shown);
+  { const vr = $("viewport").getBoundingClientRect(); state.layout = layoutClusters(shown, { aspect: vr.width && vr.height ? vr.width / vr.height : 1.7 }); }
   if (state.selectedId && !state.byId.has(state.selectedId)) state.selectedId = null;
   renderTree();
   updateStripData();
+  if (overview) overview.update(state.all, state.anchor);
   $("welcome").hidden = raw.length > 0;
   showSourceChip();
   if (state.view === "list") renderList();
@@ -443,13 +507,13 @@ async function refresh(force = false) {
 
 function updateStripData() {
   if (!strip) return;
-  strip.setNodes(state.nodes, state.total);
+  strip.setNodes(state.nodes, state.total, state.anchor);
   if (scrub) { scrub.setNodes(strip.getNodes()); scrub.setPos(strip.getPos()); }
   if (rail) { rail.setNodes(strip.getNodes()); rail.setFocus(strip.getPos()); }
   updateFlowNote();
   const note = $("stripNote");
   note.hidden = !strip.capped();
-  note.textContent = `Showing the newest ${strip.count()} of ${state.total} pages (Tree view shows up to ${MAX_NODES})`;
+  note.textContent = `Showing ${strip.count()} of ${state.total} pages${state.anchor === null ? " (the newest)" : ""}. Use the year overview or search for others (Tree view shows up to ${MAX_NODES}).`;
 }
 
 let timer = null;
@@ -464,6 +528,17 @@ let compare = null;
 let strip = null;
 let scrub = null;
 let rail = null;
+let overview = null;
+// Jump to a time (a year/month click) or back to All time (null): move the drawing window, then land on the nearest page.
+async function jumpToTime(t) {
+  state.anchor = t;
+  await refresh(true);
+  if (!state.nodes.length) return;
+  let best = state.nodes[state.nodes.length - 1];
+  if (t !== null) for (const n of state.nodes) if (Math.abs(n.time - t) < Math.abs(best.time - t)) best = n;
+  select(best.id);
+  if (state.view === "strip" && strip) strip.travelTo(best.id); else centerOn(best.id);
+}
 let hover = null;
 
 function initCleanup() {
@@ -516,16 +591,16 @@ function initDataTools() {
         return;
       }
       const st = await getSettings();
-      const items = await chrome.history.search({ text: "", startTime: Date.now() - 30 * 86400000, maxResults: 300 });
-      const { nodes, skipped } = historyToNodes(items, await getAllNodes(), { excludeUser: st.excludeUser });
+      const items = await chrome.history.search({ text: "", startTime: 0, maxResults: 5000 }); // all the history Chrome still has
+      const { nodes, skipped } = historyToNodes(items, await getAllNodes(), { excludeUser: st.excludeUser, days: Infinity, max: 5000 });
       await addNodesBulk(nodes);
-      msg(`Imported ${nodes.length} pages (skipped ${skipped}: excluded, duplicate or outside 30 days).`);
+      msg(`Imported ${nodes.length} pages (skipped ${skipped}: excluded or duplicate).`);
       await refresh(true);
     } catch (e) { msg("Import failed: " + (e && e.message)); }
   };
   const doSample = async () => {
     const have = new Set((await getAllNodes()).map((n) => n.id));
-    const fresh = generateSamples(Date.now()).filter((n) => !have.has(n.id));
+    const fresh = generateYearSamples(Date.now()).filter((n) => !have.has(n.id));
     await addNodesBulk(fresh);
     msg(fresh.length ? `Loaded ${fresh.length} SAMPLE nodes (fake demo pages).` : "Sample data is already loaded.");
     await refresh(true);
@@ -573,7 +648,7 @@ function initViewControls() {
     const msg = (t) => { $("dataMsg").textContent = t; };
     try {
       const t = enterDemo(state.demo, { source: state.source, layout: $("layoutSel").value });
-      const plan = planSamples(await getAllNodes(), Date.now());
+      const plan = planSamples(await getAllNodes(), Date.now(), { years: true });
       await deleteSampleNodes(); // only nodes flagged sample; your own pages are never touched
       await addNodesBulk(plan.add);
       state.demo = t.demo;
@@ -717,10 +792,16 @@ document.addEventListener("visibilitychange", () => document.documentElement.cla
 window.addEventListener("scroll", () => { if (window.scrollX || window.scrollY) window.scrollTo(0, 0); }, { passive: true });
 
 async function main() {
+  try { await runMigration(chrome.storage.local); } catch {} // dark only, Effects ON and Hide OFF once; then the user's choices are kept
   initAssistantUi();
   initSheet();
   initDrawer();
   initScrollHint();
+  // What leaves your device: a plain table drawn from lib/privacy.js (tests compare it with the code).
+  $("leaveBox").addEventListener("toggle", () => {
+    if (!$("leaveBox").open || $("leaveBody").childElementCount) return;
+    import("./lib/privacy.js").then((m) => m.renderLeave($("leaveBody"), document)).catch(() => { $("leaveBody").textContent = "Could not load this section."; });
+  });
   // Plans and integrations (a static roadmap list; lazy, a failure only affects that section).
   $("plansBox").addEventListener("toggle", () => {
     if (!$("plansBox").open || $("plansBody").childElementCount) return;
@@ -778,6 +859,7 @@ async function main() {
     return counts;
   } });
   scrub = initScrubber({ goToIndex: (i, instant) => { if (strip) strip.goToIndex(i, instant); } });
+  overview = initOverview({ onJump: (t) => jumpToTime(t).catch((e) => reportError("overview", e)) });
   rail = initRail({ goToIndex: (i, instant) => { if (strip) strip.goToIndex(i, instant); } });
   hover = initHover({ stage: document.querySelector(".stripStage"), getNode: (id) => state.byId.get(id), getShot: shotFor, openPage });
   $("fxToggle").addEventListener("click", () => {
@@ -791,7 +873,7 @@ async function main() {
     strip = initStrip({
       canvas: $("stripCanvas"),
       getShot: shotFor,
-      getTheme: () => state.effTheme,
+      getTheme: () => "dark", // dark only
       getMarks: () => {
         const p = compare && compare.pair();
         return { selected: state.selectedId, a: p && p.a, b: p && p.b, pinned: compare && compare.isPinned(), found: state.found };
@@ -803,7 +885,7 @@ async function main() {
       onTravel: (pos) => { if (scrub) scrub.setPos(pos); if (rail) rail.setFocus(pos); },
       onBranch: showBranchChip,
       onHover: (info) => { if (!hover) return; if (info) hover.show(info.id, info.rect); else hover.hide(); },
-      onEffectsOff: () => { showFx(false); try { chrome.storage.local.set({ effects: false }); } catch {} $("fxNote").hidden = false; $("fxNote").textContent = "Effects were turned off automatically because drawing was slow. Use the Effects button to turn them back on."; },
+      onZoom: (z, shown, total) => { const t = stripZoomText(z, shown, total); $("zoomNote").textContent = t; $("zoomNote").hidden = !t; if (scrub) { scrub.setNodes(strip.getNodes()); scrub.setPos(strip.getPos()); } if (rail) { rail.setNodes(strip.getNodes()); rail.setFocus(strip.getPos()); } },
       onFail: () => { $("stripNote").hidden = false; $("stripNote").textContent = "Strip view is not available here; showing the Tree."; setView("tree", false); },
     });
   } catch (e) { console.warn("Strip init failed", e); strip = null; }

@@ -6,10 +6,10 @@ import { pickShotsToPrune, formatBytes, nodeWarning, NODE_WARN } from "../lib/st
 const N = (id, extra = {}) => ({ id, url: `https://a.com/${id}`, title: id, time: 1000 + id.length, snippet: "s", parentId: null, hasShot: true, sample: false, ...extra });
 
 test("backup never contains the API key; provider is reference only", () => {
-  const b = buildBackup({ nodes: [N("a")], settings: { embedApiKey: "sk-secret", embedBaseUrl: "https://x/v1", embedProvider: "api", theme: "dark" } });
+  const b = buildBackup({ nodes: [N("a")], settings: { embedApiKey: "sk-secret", embedBaseUrl: "https://x/v1", embedProvider: "api", theme: "dark" } }); // a stale theme value is not exported
   const s = JSON.stringify(b);
   assert.ok(!s.includes("sk-secret") && !s.includes("embedApiKey") && !s.includes("apiKey"));
-  assert.equal(b.settings.theme, "dark");
+  assert.ok(!("theme" in b.settings) && !s.includes("theme"), "the dashboard is dark only: no theme in backups");
   assert.equal(b.nodes[0].hasShot, false); // restored only when a screenshot is really imported
 });
 

@@ -1,29 +1,12 @@
 /* Retro-futuristic time archive. Colors come only from CSS variables. */
 /* Colours only come from these variables. Amber accent + blue-violet ribbon; warm near-black (dark) or pale warm (light). */
 :root {
-  --bg: #f6efe3; --bg-grid: #5a3a1a14; --panel: #fbf5ea; --ink: #2a1d12; --ink-dim: #6e5a47;
-  --card: #fffaf0; --card-border: #dcc9ad; --thread: #c2540a; --thread-glow: none;
-  --teal: #9a4a07; --accent: #6d28d9; --amber: #d97706; --violet: #7c3aed; --ok: #2a7030; --bad: #b3261e; --placeholder: #e4d6bf;
-  --shadow: 0 2px 6px #4a381f26, 0 8px 18px #4a381f1a; --shadow-sel: 0 3px 10px #6d28d940;
-  --mono: ui-monospace, "SF Mono", Menlo, Consolas, "DejaVu Sans Mono", monospace;
-  color-scheme: light;
-}
-@media (prefers-color-scheme: dark) {
-  :root:not([data-theme]) {
-    --bg: #0a0604; --bg-grid: #ffb45a10; --panel: #120a06; --ink: #f4e8da; --ink-dim: #b79c86;
-    --card: #1a0f0a; --card-border: #4a2c18; --thread: #ff9f2e; --thread-glow: drop-shadow(0 0 4px #ff9f2eaa);
-    --teal: #ffb454; --accent: #a78bfa; --amber: #ff9f2e; --violet: #a78bfa; --ok: #4ade80; --bad: #f87171; --placeholder: #2a1a10;
-    --shadow: 0 0 0 1px #0006, 0 6px 16px #0008; --shadow-sel: 0 0 14px #a78bfa88;
-    color-scheme: dark;
-  }
-}
-:root[data-theme="light"] { color-scheme: light; }
-:root[data-theme="dark"] {
   --bg: #0a0604; --bg-grid: #ffb45a10; --panel: #120a06; --ink: #f4e8da; --ink-dim: #b79c86;
   --card: #1a0f0a; --card-border: #4a2c18; --thread: #ff9f2e; --thread-glow: drop-shadow(0 0 4px #ff9f2eaa);
   --teal: #ffb454; --accent: #a78bfa; --amber: #ff9f2e; --violet: #a78bfa; --ok: #4ade80; --bad: #f87171; --placeholder: #2a1a10;
   --shadow: 0 0 0 1px #0006, 0 6px 16px #0008; --shadow-sel: 0 0 14px #a78bfa88;
   color-scheme: dark;
+  --mono: ui-monospace, "SF Mono", Menlo, Consolas, "DejaVu Sans Mono", monospace;
 }
 
 * { box-sizing: border-box; }
@@ -177,7 +160,7 @@ main { display: grid; grid-template-columns: minmax(0, 1fr) 320px; grid-template
 #cursorRing { position: fixed; left: 0; top: 0; contain: layout paint; width: 28px; height: 28px; margin: -14px 0 0 -14px; border-radius: 50%; border: 2px solid var(--accent); box-shadow: 0 0 10px var(--accent), inset 0 0 6px var(--accent); pointer-events: none; z-index: 50; opacity: 0; transition: opacity .15s ease, width .12s ease, height .12s ease, margin .12s ease; }
 #cursorRing.on { opacity: .75; }
 #cursorRing.grow { width: 44px; height: 44px; margin: -22px 0 0 -22px; opacity: .95; }
-@media (prefers-reduced-motion: reduce), (pointer: coarse) { #cursorRing { display: none !important; } }
+@media (prefers-reduced-motion: reduce), (pointer: coarse) { #cursorRing, #cursorDot, #cursorTrail { display: none !important; } }
 .welcome { padding: 14px 24px; background: var(--panel); border-top: 2px solid var(--teal); }
 .welcome[hidden] { display: none; }
 .welcome h2 { margin: 0 0 6px; font-size: 17px; }
@@ -373,3 +356,47 @@ summary:focus-visible, input:focus-visible, select:focus-visible, textarea:focus
 .tabHidden *, .tabHidden *::before, .tabHidden *::after { animation-play-state: paused !important; }
 @media (max-width: 760px) { .drawer { width: 100vw; } header .tools { width: 100%; } }
 .noFx .scrollHint svg, .noFx .drawer { animation: none !important; }
+
+/* Year/month overview of the whole history */
+.yearBar { display: flex; align-items: flex-end; gap: 12px; margin: 6px 0 4px; padding: 2px 6px; overflow-x: auto; min-height: 30px; font-size: 12px; scrollbar-width: thin; }
+.ovAll { flex: none; padding: 2px 10px; font-size: 12px; border-radius: 999px; }
+.ovAll[aria-pressed="true"] { border-color: var(--amber); color: var(--amber); }
+.ovYear { flex: none; display: flex; align-items: flex-end; gap: 4px; }
+.ovYearBtn { padding: 1px 6px; font-size: 11px; font-family: var(--mono); color: var(--ink-dim); border-color: transparent; background: transparent; }
+.ovYearBtn:hover { color: var(--ink); border-color: var(--accent); }
+.ovTicks { display: flex; align-items: flex-end; gap: 2px; height: 20px; padding: 0 2px; border-bottom: 1px solid var(--card-border); }
+.ovTick { width: 7px; padding: 0; border: 0; border-radius: 2px 2px 0 0; background: var(--thread); opacity: .9; }
+.ovTick.empty { background: var(--card-border); opacity: .6; cursor: default; }
+.ovTick:hover:not(:disabled) { background: var(--accent); }
+
+.leaveTable { width: 100%; border-collapse: collapse; font-size: 12px; margin: 6px 0; }
+.leaveTable th, .leaveTable td { text-align: left; vertical-align: top; padding: 4px 6px; border-bottom: 1px solid var(--card-border); overflow-wrap: anywhere; }
+.leaveTable th { color: var(--teal); font-weight: 600; }
+.result mark, .rt mark { background: color-mix(in srgb, var(--accent) 28%, transparent); color: inherit; border-radius: 3px; padding: 0 1px; }
+.stripStage .zoomnote { left: auto; right: 10px; top: 8px; bottom: auto; font-family: var(--mono); }
+.zoomnote[hidden] { display: none; }
+
+/* Tree: session clusters, bubbles (semantic zoom), legend */
+#bubbles { position: absolute; left: 0; top: 0; }
+.clusterBox { position: absolute; border: 1px solid var(--card-border); border-radius: 14px; background: color-mix(in srgb, var(--panel) 55%, transparent); pointer-events: none; }
+.clusterHead { padding: 8px 14px; font: 600 15px var(--mono); color: var(--teal); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.bubble { position: absolute; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: calc(2px * var(--inv, 1)); padding: 0 calc(6px * var(--inv, 1)); overflow: hidden; border: calc(1.5px * var(--inv, 1)) solid var(--amber); border-radius: 22px; background: color-mix(in srgb, var(--card) 88%, var(--amber) 6%); color: var(--ink); text-align: center; cursor: pointer; box-shadow: var(--shadow); }
+.bubble:hover, .bubble:focus-visible { border-color: var(--accent); background: color-mix(in srgb, var(--card) 80%, var(--accent) 14%); }
+.bubble span { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: calc(13px * var(--inv, 1)); line-height: 1.2; }
+.bubble .bDate { color: var(--teal); font-weight: 700; }
+.bubble .bDom { font-family: var(--mono); }
+.bubble .bCount { color: var(--ink-dim); }
+.edge.inferred { stroke-dasharray: 7 6; }
+.treeLegend { position: absolute; right: 12px; bottom: 8px; margin: 0; padding: 3px 10px; font-size: 12px; color: var(--ink-dim); background: var(--panel); border: 1px solid var(--card-border); border-radius: 999px; pointer-events: none; }
+.lgLine { display: inline-block; width: 26px; height: 0; margin: 0 4px 0 8px; vertical-align: middle; border-top: 2.5px solid var(--thread); }
+.lgLine.dashed { border-top-style: dashed; }
+#treeView[hidden] .treeLegend { display: none; }
+
+/* Cursor: dot + ring + faint trail (all fixed, pointer-events none, no layout cost) */
+#cursorDot, #cursorTrail { position: fixed; left: 0; top: 0; pointer-events: none; contain: layout paint; opacity: 0; transition: opacity .15s ease, width .12s ease, height .12s ease, margin .12s ease; }
+#cursorDot { z-index: 52; width: 6px; height: 6px; margin: -3px 0 0 -3px; border-radius: 50%; background: var(--amber); box-shadow: 0 0 8px var(--amber); }
+#cursorTrail { z-index: 49; width: 52px; height: 52px; margin: -26px 0 0 -26px; border-radius: 50%; border: 1px solid color-mix(in srgb, var(--violet) 70%, transparent); box-shadow: 0 0 16px color-mix(in srgb, var(--violet) 45%, transparent); }
+#cursorDot.on { opacity: 1; } #cursorTrail.on { opacity: .35; }
+#cursorDot.grow { width: 10px; height: 10px; margin: -5px 0 0 -5px; }
+#cursorTrail.grow { width: 66px; height: 66px; margin: -33px 0 0 -33px; opacity: .5; }
+#cursorRing.card { border-color: var(--violet); box-shadow: 0 0 14px var(--violet), inset 0 0 8px var(--violet); }

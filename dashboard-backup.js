@@ -47,7 +47,7 @@ export function initBackup({ refresh, report }) {
         shots = [];
         for (const r of await getAllShotRecords()) if (have.has(r.nodeId) && r.blob) shots.push({ nodeId: r.nodeId, dataUrl: await blobToDataUrl(r.blob) });
       }
-      const st = await chrome.storage.local.get(["paused", "theme", "excludeUser", "effects", "stripLayout", "embedProvider", "embedBaseUrl", "embedModel"]);
+      const st = await chrome.storage.local.get(["paused", "excludeUser", "effects", "stripLayout", "embedProvider", "embedBaseUrl", "embedModel"]);
       const body = JSON.stringify(buildBackup({ nodes, settings: st, shots }));
       const a = document.createElement("a");
       const url = URL.createObjectURL(new Blob([body], { type: "application/json" }));

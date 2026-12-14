@@ -3,7 +3,8 @@ import { getEmbeddingMap } from "./lib/db.js";
 import { kickIndexer, resetIndexState } from "./lib/indexer.js";
 import { getSettings, getEmbedConfig, setEmbedConfig } from "./lib/settings.js";
 import { parseTime } from "./lib/timeparse.js";
-import { searchMode, scoreLabel, buildEmbedText, rankHybrid, rankByTime, tokenize, inRange, domainOf, DOC_PREFIX, QUERY_PREFIX } from "./lib/search.js";
+import { searchMode, scoreLabel, buildEmbedText, rankByTime, inRange, domainOf, DOC_PREFIX, QUERY_PREFIX } from "./lib/search.js";
+import { buildIndex, withNodeMap, rankSearch, queryTerms, highlightSegments, matchedWhere } from "./lib/rank.js";
 import { embed, embedKey, messageFor, validateApiConfig, testConnection, EmbedError } from "./lib/embed.js";
 
 const $ = (id) => document.getElementById(id);
@@ -33,6 +34,15 @@ async function watchIndexStatus() {
 
 // ---------- search ----------
 let lastResults = [];
+// The keyword index is built once per data set (the array identity changes when the dashboard reloads the data).
+const indexCache = new WeakMap();
+function indexFor(nodes) { let i = indexCache.get(nodes); if (!i) { i = withNodeMap(buildIndex(nodes)); indexCache.set(nodes, i); } return i; }
+// Text with the matched words wrapped in <mark>, built from DOM nodes (never HTML).
+function markedText(el, text, terms) {
+  for (const s of highlightSegments(text, terms)) {
+    if (s.hit) { const mk = document.createElement("mark"); mk.textContent = s.text; el.append(mk); } else el.append(document.createTextNode(s.text));
+  }
+}
 
 function clearResults() {
   lastResults = [];
@@ -53,15 +63,17 @@ function renderResults(results) {
     row.dataset.id = n.id;
     const t = document.createElement("span");
     t.className = "rt";
-    t.textContent = n.title || n.url;
+    markedText(t, n.title || n.url, r.terms || []);
     const badge = n.sample ? " [SAMPLE]" : n.imported ? " [IMPORTED]" : "";
     const m = document.createElement("span");
     m.className = "rm";
     const when = new Date(n.time).toLocaleString([], { year: "numeric", month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
-    m.textContent = `${domainOf(n.url)} · ${when}${badge} · ${scoreLabel(r.score)}`;
+    markedText(m, domainOf(n.url), r.terms || []);
+    const why = r.tier === "semantic" ? "matched by meaning" : r.tier === "partial" ? "some words: " + matchedWhere(r.matched) : matchedWhere(r.matched) ? "matched in " + matchedWhere(r.matched) : "";
+    m.append(document.createTextNode(` · ${when}${badge} · ${scoreLabel(r.score)}${why ? " · " + why : ""}`));
     const sm = document.createElement("span");
     sm.className = "rs";
-    sm.textContent = (n.snippet || "").slice(0, 140) || "(no text snippet)";
+    markedText(sm, (n.snippet || "").slice(0, 140) || "(no text snippet)", r.terms || []);
     row.append(t, m, sm);
     box.append(row);
   }
@@ -82,7 +94,8 @@ async function runSearchInner() {
   status.textContent = "Searching…";
 
   let results;
-  if (!tokenize(parsed.rest).length) {
+  const terms = queryTerms(parsed.rest);
+  if (!terms.length) {
     results = rankByTime(cand);
     if (!parsed.range) notes.push("Type some words or a time phrase.");
   } else {
@@ -101,7 +114,7 @@ async function runSearchInner() {
     }
     const ctx = api.getContext ? api.getContext() : null;
     const useCtx = !!(ctx && ctx.on && ctx.ids && ctx.ids.size);
-    results = rankHybrid({ nodes: cand, vectors, queryVec, query: parsed.rest, limit: useCtx ? 40 : 5 });
+    results = rankSearch({ index: indexFor(cand.length === all.length ? all : cand), vectors, queryVec, query: parsed.rest, limit: useCtx ? 40 : 5 });
     if (useCtx) { // context-aware: a small boost for the focused thread (pure function, loaded on demand)
       try { const S = await import("./lib/sessions.js"); results = S.applyContextBoost(results, ctx.ids).slice(0, 5); }
       catch { results = results.slice(0, 5); notes.push("Context boost unavailable."); }
@@ -111,7 +124,7 @@ async function runSearchInner() {
     notes.push(!all.length ? "No pages saved yet. Browse a little or load sample data in Settings."
       : cand.length ? "No matches. Try other words, or remove the time phrase." : "No pages in that time range.");
   }
-  setChip(searchMode({ queryVec, hasWords: tokenize(parsed.rest).length > 0 }));
+  setChip(searchMode({ queryVec, hasWords: terms.length > 0 }));
   status.textContent = notes.join(" · ");
   renderResults(results);
 }

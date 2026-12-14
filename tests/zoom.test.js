@@ -68,3 +68,39 @@ test("fitToBounds: small worlds are not enlarged, huge ones still fit, bad input
   assert.deepEqual(fitToBounds(0, 0, 800, 600), { scale: 1, tx: 30, ty: 30 });
   assert.deepEqual(fitToBounds(100, 100, 0, 0), { scale: 1, tx: 30, ty: 30 });
 });
+
+// ---- Strip / Flow zoom: zooming out shows more of the ribbon
+import { readFileSync } from "node:fs";
+import { stripZoomBy, stripCount, clampStripZoom, stripZoomText, STRIP_BASE, STRIP_COUNT_MAX, STRIP_ZOOM_MAX } from "../lib/zoom.js";
+
+test("strip zoom: 1 = the usual 60 pages, zooming out shows more, capped at 300 drawn", () => {
+  assert.equal(STRIP_BASE, 60); assert.equal(STRIP_ZOOM_MAX * STRIP_BASE, STRIP_COUNT_MAX);
+  assert.equal(stripCount(1), 60);
+  const out = stripZoomBy(1, 0.8);               // factor < 1 = zoom out
+  assert.ok(out > 1 && stripCount(out) > 60);
+  assert.ok(stripZoomBy(out, 1.25) < out);       // zoom in again shows fewer
+  close(stripZoomBy(stripZoomBy(1, 0.8), 1.25), 1);
+  assert.equal(stripZoomBy(1, 1.25), 1);         // already at the closest level
+  assert.equal(stripZoomBy(4.9, 0.1), STRIP_ZOOM_MAX);
+  assert.equal(stripCount(STRIP_ZOOM_MAX), 300); assert.equal(stripCount(99), 300);
+  assert.equal(stripCount(3, 100), 100);         // never more pages than exist
+  assert.equal(stripCount(1, 0), 0);
+});
+
+test("strip zoom: bad input is safe", () => {
+  assert.equal(clampStripZoom(NaN), 1); assert.equal(clampStripZoom(-5), 1);
+  assert.equal(stripZoomBy(NaN, 0.8) > 1, true);
+  assert.equal(stripZoomBy(2, NaN), 2); assert.equal(stripZoomBy(2, 0), 2); assert.equal(stripZoomBy(2, -1), 2);
+  assert.equal(stripZoomText(1, 60, 500), "");
+  assert.match(stripZoomText(2, 120, 500), /Zoomed out: 120 of 500 pages/);
+});
+
+test("strip zoom is wired: Ctrl+wheel/pinch and the buttons zoom the Strip, the plain wheel still travels", () => {
+  const strip = readFileSync(new URL("../dashboard-strip.js", import.meta.url), "utf8");
+  const js = readFileSync(new URL("../dashboard.js", import.meta.url), "utf8");
+  assert.match(strip, /if \(e\.ctrlKey\) \{ api\.zoomBy\(wheelFactor\(e\.deltaY, e\.deltaMode, true\)\); return; \}/);
+  assert.match(strip, /windowAround\(all, anchor, stripCount\(zoom\)\)/);
+  assert.match(js, /strip\.zoomBy\(stepFactor\(1\)\)/); assert.match(js, /strip\.zoomBy\(stepFactor\(-1\)\)/); assert.match(js, /strip\.zoomMax\(\)/);
+  assert.match(js, /\$\("treeTools"\)\.hidden = v === "list"/);
+  assert.ok(!/storage/.test(strip.slice(strip.indexOf("zoomBy(factor)"), strip.indexOf("getZoom"))), "zooming never writes settings");
+});
