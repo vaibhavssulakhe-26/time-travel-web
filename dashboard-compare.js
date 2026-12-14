@@ -12,7 +12,7 @@ function el(tag, cls, text) {
   return e;
 }
 
-export function initCompare({ getById, getShot, openUrl, onChange = () => {} }) {
+export function initCompare({ getById, getShot, openUrl, onChange = () => {}, onOpen = () => {}, onAiCompare = () => {} }) {
   let pinned = null;
   let open = null; // { a, b }
   let urls = [];
@@ -161,6 +161,9 @@ export function initCompare({ getById, getShot, openUrl, onChange = () => {} }) 
     open = { a, b };
     pinned = null;
     updatePin();
+    $("cmpAi").hidden = true;
+    $("cmpAi").textContent = "";
+    try { onOpen(a, b); } catch {}
     $("compare").hidden = false;
     render();
     if (!lastFocus || !lastFocus.isConnected) lastFocus = null;
@@ -182,6 +185,7 @@ export function initCompare({ getById, getShot, openUrl, onChange = () => {} }) 
   $("pinClear").addEventListener("click", () => { pinned = null; updatePin(); });
   $("cmpClose").addEventListener("click", close);
   $("cmpSwap").addEventListener("click", () => { if (open) { open = { a: open.b, b: open.a }; render(); } });
+  $("cmpAiBtn").addEventListener("click", () => { if (open) onAiCompare(open.a, open.b, $("cmpAi")); });
   $("cmpOpen").addEventListener("click", () => {
     if (!open) return;
     const byId = getById();

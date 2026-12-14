@@ -15,3 +15,8 @@ Q4 PRIVACY BLUR: DONE (masking function tested in Node; masking on canvas, hover
 Q-2b DELETE BEFORE A CHOSEN TIME: DONE (planning, cutoff rule, re-parenting, cycles, time zone helpers tested in Node; drawer UI, the IndexedDB transaction and refresh of all views Unverified in a browser)
 Build 3 FOUR BUG FIXES: DONE (hook strength, side-fade stops, tile spec tested in Node; strip drawn against a mock canvas for all layouts without errors; header bar, visual fade and Tree/List tiles Unverified in a browser)
 Build 4 HEADER AND VIEW NAVIGATION: DONE (layout migration, option list, view-button config and chip rule tested in Node incl. checks against dashboard.html/css; icons, tooltips, drawer button and chip behaviour Unverified in a browser)
+Build 5 P1 LLM LAYER, RAG AND CHAT PANEL: DONE (request builders, NDJSON/SSE parsers, runner with mocked fetch, RAG context, guardrails, escaping, privacy rules tested in Node; the real Ollama/cloud calls, streaming in the browser and the panel UI are Unverified)
+Build 5 P2 MEMORY, SESSIONS, CONTEXT, CONTINUE: DONE (sessionize, clustering, titles, context boost, DB v3 migration and cleanup tested with fakes; the real IndexedDB upgrade, Continue panel and Context toggle are Unverified in a browser)
+Build 5 P3 SUMMARIZER, AI COMPARE, GAPS: DONE (gap flags, cache keys, prompts tested in Node; buttons and output boxes are Unverified in a browser)
+Build 5 P4 INTEGRATION AND SAFETY: DONE (mode chips, health checks, privacy rules, indexing pause tested in Node; sample data changed by retiming only, see README; Strip performance not measured in a browser)
+Build 5 P5 TESTS AND DOCS: DONE (tests/assistant.test.js; README, DEMO_SCRIPT, QA_CHECKLIST updated; ./check.sh run twice at the end)

@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { isExcluded, normalizeUserEntries, isRecordableScheme } from "../lib/exclude.js";
-import { resolveParent, isDuplicateVisit, sameUrl } from "../lib/parent.js";
+import { pickParentId, resolveParent, isDuplicateVisit, sameUrl } from "../lib/parent.js";
 
 test("default excludes: email, banking, health, login", () => {
   for (const u of [
@@ -34,10 +34,10 @@ test("user exclude list matches host and host/path", () => {
 });
 
 test("parent heuristic", () => {
-  assert.equal(resolveParent({ lastNodeId: "a", openerNodeId: "b" }), "a");
-  assert.equal(resolveParent({ openerNodeId: "b" }), "b");
-  assert.equal(resolveParent({}), null);
-  assert.equal(resolveParent(), null);
+  assert.equal(pickParentId({ lastNodeId: "a", openerNodeId: "b" }), "a");
+  assert.equal(pickParentId({ openerNodeId: "b" }), "b");
+  assert.equal(pickParentId({}), null);
+  assert.equal(pickParentId(), null);
 });
 
 test("duplicate visit ignores hash only", () => {

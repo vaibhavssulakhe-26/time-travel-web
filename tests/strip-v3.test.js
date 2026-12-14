@@ -13,7 +13,7 @@ const finite = (o) => Object.values(o).every(Number.isFinite);
 // ---------- layout modes ----------
 test("layout: modes list, normalising, default", () => {
   assert.deepEqual(LAYOUTS, ["line", "arc", "loop", "flow"]); // Flow added in v6
-  assert.equal(normalizeLayout("arc"), "arc"); assert.equal(normalizeLayout("zig"), DEFAULT_LAYOUT); assert.equal(normalizeLayout(undefined), DEFAULT_LAYOUT);
+  assert.equal(normalizeLayout("arc"), "flow"); assert.equal(normalizeLayout("zig"), DEFAULT_LAYOUT); assert.equal(normalizeLayout(undefined), DEFAULT_LAYOUT);
 });
 
 test("layout positions: finite, ordered by time, correct ends, all modes", () => {

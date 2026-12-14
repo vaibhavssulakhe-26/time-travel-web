@@ -40,8 +40,6 @@
       <label id="layoutWrap" class="layoutWrap">Layout
         <select id="layoutSel" aria-label="Strip layout" title="Flow: a time line that branches into arcs">
           <option value="flow" title="Flow: a time line that branches into arcs">Flow</option>
-          <option value="arc">Arc</option>
-          <option value="loop">Loop</option>
         </select>
       </label>
       <button type="button" id="fxToggle" aria-pressed="true" title="Ambient particles, sparkles and glow on the Strip. Turn off if it feels slow.">Effects: ON</button>
@@ -50,6 +48,9 @@
         <span id="pauseLabel">Pause tracking</span>
         <button type="button" id="pause" class="switch" role="switch" aria-checked="false" aria-labelledby="pauseLabel" title="Stop recording new pages (the toolbar badge shows OFF while paused)"><span class="knob"></span></button>
       </span>
+      <button type="button" id="assistBtn" class="tip" aria-pressed="false" aria-controls="assistPanel" aria-label="AI Assistant: ask about your browsing" data-tip="AI Assistant: ask about your browsing" title="AI Assistant: ask about your browsing">
+        <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M11 3l1.9 5.6L18.5 10.5l-5.6 1.9L11 18l-1.9-5.6L3.5 10.5l5.6-1.9z"/><path d="M19 15l.8 2.2 2.2.8-2.2.8L19 21l-.8-2.2-2.2-.8 2.2-.8z"/></svg>
+      </button>
       <button type="button" id="gear" class="gear" aria-label="Settings" aria-expanded="false" aria-controls="settingsDrawer" title="Settings: privacy, demo data, AI search">
         <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3.2"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.9l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.9-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.9.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.9 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.9l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.9.3h0a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.9-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.9v0a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg>
       </button>
@@ -70,6 +71,8 @@
             <div id="hcTitle" class="hcTitle"></div>
             <div id="hcSnippet" class="hcSnippet"></div>
             <button type="button" id="hcJump" class="hcJump"><span aria-hidden="true">&#8618;</span> Jump back here</button>
+            <button type="button" id="hcSum" class="hcJump">Summarize</button>
+            <div id="hcSumBox" class="hcSnippet" role="status" hidden></div>
           </div>
         </div>
         <div id="scrollHint" class="scrollHint" aria-hidden="true">
@@ -130,8 +133,10 @@
         </dl>
         <button type="button" id="openPage">Open page</button>
         <button type="button" id="compareBtn">Compare</button>
+        <button type="button" id="sumBtn" title="Summarize the saved title and snippet with the AI assistant">Summarize</button>
         <button type="button" id="deleteNode" class="danger" title="Remove this page from the archive">Delete this page</button>
         <p id="compareHint" class="hint" hidden></p>
+        <div id="sumBox" class="aiBox" role="status" hidden></div>
       </div>
     </aside>
   </main>
@@ -216,6 +221,47 @@
     <p class="hint">A backup holds your pages and basic preferences, never the API key. Import adds pages by id and keeps what you already have.</p>
     </details>
 
+    <details id="cloudBox">
+    <summary>Cloud sync (optional, off by default)</summary>
+    <p id="cloudUnavail" class="hint" hidden>Cloud sync is not set up in this copy of the extension (firebase-config.js is empty), so nothing is ever sent.</p>
+    <div id="cloudConsent" class="clearbox">
+      <p><strong>What is uploaded:</strong> for each page only its address (URL), title, website name, visit time, parent link, parent confidence, navigation type and tab number. Never page text, screenshots, search vectors, chats or your API key. Sample pages and excluded sites are never uploaded.</p>
+      <p class="hint">Addresses and titles can contain private data (names, search words, ids in a link). Sync is optional. You can pause it at any time, delete your cloud copy with "Delete my cloud data", or Disconnect. Nothing is sent to Firebase until you accept below and sign in.</p>
+      <label class="hint"><input type="checkbox" id="cloudTick"> I understand what is uploaded and I want to enable cloud sync.</label><br>
+      <button type="button" id="cloudEnable" disabled>Enable</button>
+    </div>
+    <div id="cloudAuth" hidden>
+      <input id="cloudEmail" type="email" autocomplete="username" placeholder="Email" aria-label="Email">
+      <input id="cloudPass" type="password" autocomplete="current-password" placeholder="Password (6+ characters)" aria-label="Password">
+      <button type="button" id="cloudSignUp">Sign up</button>
+      <button type="button" id="cloudSignIn">Sign in</button>
+      <button type="button" id="cloudReset">Reset password</button>
+    </div>
+    <div id="cloudIn" hidden>
+      <p class="hint">Signed in as <strong id="cloudWho"></strong></p>
+      <button type="button" id="cloudPause">Pause</button>
+      <button type="button" id="cloudSignOut">Sign out</button>
+      <button type="button" id="cloudDisconnect">Disconnect</button>
+      <p class="hint">Delete my cloud data removes only your uploaded pages from the cloud. Type <strong>DELETE</strong> to confirm.</p>
+      <input id="cloudDelInput" type="text" autocomplete="off" spellcheck="false" aria-label="Type DELETE to confirm" placeholder="Type DELETE">
+      <button type="button" id="cloudDelete" class="danger" disabled>Delete my cloud data</button>
+    </div>
+    <pre id="cloudStatus" class="diagText" role="status">Off</pre>
+    <p id="cloudHideNote" class="hint">Hide my data only changes what is shown on screen. Sync uploads the real titles and URLs.</p>
+    <span id="cloudMsg" class="hint" role="status"></span>
+    </details>
+
+    <details id="plansBox">
+    <summary>Plans and integrations</summary>
+    <div id="plansBody"></div>
+    </details>
+
+    <details id="retentionBox">
+    <summary>Data retention</summary>
+    <pre id="retentionText" class="diagText" role="status">(open to load)</pre>
+    <p class="hint">Nothing is deleted automatically. You can export a backup or delete by date.</p>
+    </details>
+
     <details id="healthBox">
     <summary>Health check</summary>
     <p class="hint">Checks permissions, the service worker, storage, the content script in your most recent web tab, and the AI provider. It reads no page text and changes nothing.</p>
@@ -257,6 +303,44 @@
 
   </aside>
 
+  <aside id="assistPanel" class="drawer assist" role="dialog" aria-modal="false" aria-labelledby="assistTitle" hidden>
+    <div class="drawerBar"><h2 id="assistTitle">AI Assistant</h2><button type="button" id="assistClose" aria-label="Close the assistant">Close (Esc)</button></div>
+    <p id="assistErr" class="warn" role="alert" hidden></p>
+    <div class="assistModes" role="group" aria-label="Assistant mode">
+      <button type="button" class="chip modeBtn" data-mode="ask" aria-pressed="true">Ask</button>
+      <button type="button" class="chip modeBtn" data-mode="continue" aria-pressed="false">Continue</button>
+      <button type="button" class="chip modeBtn" data-mode="gaps" aria-pressed="false">Gaps</button>
+    </div>
+    <p id="aStatus" class="hint" role="status">Loading the assistant…</p>
+    <p id="aFix" class="warn" hidden></p>
+    <section id="aAsk">
+      <div class="assistRow"><select id="aChats" aria-label="Saved chats"></select><button type="button" id="aNew">New chat</button><button type="button" id="aClear">Clear chat</button></div>
+      <div id="aLog" class="aLog" aria-live="polite"></div>
+      <div class="assistRow"><input id="aInput" type="text" autocomplete="off" placeholder="Ask, e.g. what was I researching about bread?" aria-label="Ask about your browsing"><button type="button" id="aSend">Ask</button><button type="button" id="aStop" disabled>Stop</button></div>
+    </section>
+    <section id="aContinue" hidden></section>
+    <section id="aGaps" hidden></section>
+    <details id="aSettings">
+      <summary>Chat settings</summary>
+      <fieldset>
+        <label><input type="radio" name="chatProv" id="chatLocal" checked> Local Ollama (default; nothing leaves this computer)</label><br>
+        <label><input type="radio" name="chatProv" id="chatCloud"> Cloud (OpenAI-compatible, OFF by default)</label>
+        <div id="chatCloudFields" hidden>
+          <p class="warn">When this is on, the titles and snippets of the pages retrieved for each question are sent to this provider. Your own pages are never sent while Hide my data is ON.</p>
+          <label>Base URL <input type="url" id="chatBase" list="chatBases" placeholder="https://api.groq.com/openai/v1" autocomplete="off" spellcheck="false"></label>
+          <datalist id="chatBases"><option value="https://api.groq.com/openai/v1">Groq</option><option value="https://openrouter.ai/api/v1">OpenRouter</option></datalist>
+          <label>Model <input type="text" id="chatModel" autocomplete="off" spellcheck="false"></label>
+          <label>API key <input type="password" id="chatKey" autocomplete="off" spellcheck="false"></label>
+          <button type="button" id="chatClearKey" hidden>Remove saved key</button>
+        </div>
+        <button type="button" id="chatSave">Save</button>
+        <button type="button" id="chatTest">Test</button>
+        <span id="chatMsg" class="hint" role="status"></span>
+      </fieldset>
+    </details>
+    <p class="hint assistFoot">AI can be wrong. Check the sources.</p>
+  </aside>
+
   <footer id="searchSlot" aria-label="AI search">
     <div id="searchSheet" class="sheet" role="region" aria-label="Search results">
       <div class="sheetBar"><span>Search results</span><button type="button" id="sheetClose" title="Hide the results (Esc)">Close (Esc)</button></div>
@@ -265,15 +349,17 @@
     <div class="searchRow">
       <svg class="sparkle" viewBox="0 0 24 24" width="26" height="26" aria-hidden="true"><path d="M12 2l2.2 6.3L21 10l-6.8 1.7L12 18l-2.2-6.3L3 10l6.8-1.7z" fill="currentColor"/><path d="M19 15l.9 2.3 2.3.9-2.3.9-.9 2.3-.9-2.3-2.3-.9 2.3-.9z" fill="currentColor"/></svg>
       <input id="q" type="search" placeholder="Ask your history, e.g. the book I looked at two months ago" autocomplete="off">
+      <button id="ctxBtn" type="button" aria-pressed="false" title="Context: favour results from the research thread you are focused on">Context: OFF</button>
       <button id="qGo" type="button" aria-label="Search" title="Search"><svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5"/><path d="M15.5 15.5L21 21"/></svg></button>
     </div>
-    <div class="searchMeta"><span><span id="modeChip" class="chip" hidden></span> <span id="searchStatus"></span></span><span id="indexStatus"></span></div>
+    <div class="searchMeta"><span><span id="modeChip" class="chip" hidden></span> <button type="button" id="ctxChip" class="chip" hidden title="Turn context off"></button> <span id="searchStatus"></span></span><span id="indexStatus"></span></div>
   </footer>
 
   <section id="compare" role="dialog" aria-modal="false" aria-labelledby="cmpHead" hidden>
     <div class="cmpbar">
       <h2 id="cmpHead">Compare two pages</h2>
       <span class="cmpbtns">
+        <button type="button" id="cmpAiBtn" title="AI compare: from the two saved snippets only">AI compare</button>
         <button type="button" id="cmpSwap">Swap</button>
         <button type="button" id="cmpOpen">Open both in new tabs</button>
         <button type="button" id="cmpClose">Close (Esc)</button>
@@ -285,6 +371,7 @@
         <article class="cmpcol" id="cmpB" aria-label="Page B"></article>
       </div>
       <div class="cmpmid" id="cmpMid"></div>
+      <div id="cmpAi" class="aiBox" role="status" hidden></div>
     </div>
   </section>
 

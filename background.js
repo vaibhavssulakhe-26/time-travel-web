@@ -3,9 +3,10 @@
 import { addNode, attachShot, getNode, updateNodeFields, pruneShots } from "./lib/db.js";
 import { getSettings } from "./lib/settings.js";
 import { isExcluded } from "./lib/exclude.js";
-import { resolveParent, sameUrl, visitAction, refreshPatch } from "./lib/parent.js";
+import { resolveParent, sameUrl, refreshPatch, OPENER_TTL_MS } from "./lib/parent.js";
 import { logEvent, errText } from "./lib/diaglog.js";
 import { kickIndexer } from "./lib/indexer.js";
+import { kickSync } from "./lib/cloudsync.js";
 import { canCapture, markCapture } from "./lib/throttle.js";
 
 const DASHBOARD = "dashboard.html";
@@ -24,8 +25,10 @@ function enqueue(fn) {
 
 // ---- per-tab bookkeeping in session storage
 async function tabState() {
-  const { tabLast = {}, tabOpener = {} } = await chrome.storage.session.get(["tabLast", "tabOpener"]);
-  return { tabLast, tabOpener };
+  const { tabLast = {}, tabOpener = {}, navInfo = {} } = await chrome.storage.session.get(["tabLast", "tabOpener", "navInfo"]);
+  const now = Date.now();
+  for (const k of Object.keys(tabOpener)) if (!tabOpener[k] || typeof tabOpener[k] !== "object" || now - tabOpener[k].at > OPENER_TTL_MS) delete tabOpener[k]; // opener signals expire after 60 s
+  return { tabLast, tabOpener, navInfo };
 }
 
 // ---- badge
@@ -140,12 +143,18 @@ async function recordTab(tabId) {
   if (!page || page.hasPassword) return;
   if (isExcluded(page.url, settings.excludeUser)) return;
 
-  const { tabLast, tabOpener } = await tabState();
-  const last = tabLast[tabId] || null; // { id, url, at, parentId }
-  const act = visitAction(last, page.url, Date.now());
-  if (act.kind === "update") {
-    // Reload / SPA re-render of the same URL within 30 s: refresh, never add a node.
-    const node = await getNode(act.nodeId);
+  const { tabLast, tabOpener, navInfo } = await tabState();
+  const last = tabLast[tabId] || null; // { id, url, at, parentId, parentConfidence }
+  const nav = navInfo[tabId] && sameUrl(navInfo[tabId].url, page.url) && Date.now() - navInfo[tabId].at <= OPENER_TTL_MS ? navInfo[tabId] : null;
+  const nodeId = crypto.randomUUID();
+  const res = resolveParent({
+    url: page.url, last, opener: tabOpener[tabId] || null, now: Date.now(), nodeId,
+    transitionType: nav ? nav.transitionType : null, qualifiers: nav ? nav.qualifiers : [], navAt: nav ? nav.at : undefined,
+  });
+  if (nav) { delete navInfo[tabId]; await chrome.storage.session.set({ navInfo }); } // each commit is used once
+  if (!res.createNode) {
+    // Reload / SPA re-render of the same URL: refresh, never add a node.
+    const node = await getNode(res.updateNodeId);
     if (node) {
       const patch = refreshPatch(node, page);
       if (Object.keys(patch).length) await updateNodeFields(node.id, patch);
@@ -157,18 +166,18 @@ async function recordTab(tabId) {
 
   const { blob: shot, status: shotStatus } = await captureShot(tabId, page.url); // never throws
   if ((await getSettings()).paused) return; // Recording turned OFF while we waited
-  const parentId = resolveParent({
-    lastNodeId: act.kind === "new" ? act.lastNodeId : null,
-    openerNodeId: tabOpener[tabId] || null,
-  });
+  const { parentId, parentConfidence, navType } = res;
   const node = {
-    id: crypto.randomUUID(),
+    id: nodeId,
     url: page.url,
     title: page.title || page.url,
     time: Date.now(),
     snippet: page.snippet || "",
     parentId,
+    parentConfidence,
+    navType,
     tabId,
+    openerTabId: tabOpener[tabId] ? tabOpener[tabId].sourceTabId : null,
     hasShot: !!shot,
     shotStatus,
     sample: false,
@@ -176,13 +185,15 @@ async function recordTab(tabId) {
   await addNode(node, shot);
   if (shot) await maybePrune();
   kickIndexer().catch(() => {}); // index the new page in the background (one at a time)
+  kickSync().catch(() => {}); // cloud sync: a no-op unless the user opted in and signed in
   console.log("[ttw] saved node | shot:", shotStatus);
   if (!shot) logEvent("capture", "saved without screenshot: " + shotStatus);
   if (/^skipped: (tab not active|throttled)/.test(shotStatus)) await setPending(tabId, { nodeId: node.id, url: node.url });
 
   const fresh = await tabState();
-  fresh.tabLast[tabId] = { id: node.id, url: node.url, at: Date.now(), parentId };
-  await chrome.storage.session.set({ tabLast: fresh.tabLast });
+  fresh.tabLast[tabId] = { id: node.id, url: node.url, at: Date.now(), parentId, parentConfidence };
+  delete fresh.tabOpener[tabId]; // the opener only ever names the first page of a tab
+  await chrome.storage.session.set({ tabLast: fresh.tabLast, tabOpener: fresh.tabOpener });
 }
 
 function scheduleRecord(tabId) {
@@ -197,15 +208,23 @@ chrome.webNavigation.onHistoryStateUpdated.addListener((d) => {
   if (d.frameId === 0) scheduleRecord(d.tabId);
 });
 
-// New tab opened from a link: remember the source tab's latest node as parent.
+// New tab opened from a page: remember the source tab and its latest node (valid for 60 s).
 chrome.webNavigation.onCreatedNavigationTarget.addListener((d) => {
   enqueue(async () => {
     const { tabLast, tabOpener } = await tabState();
     const src = tabLast[d.sourceTabId];
-    if (src) {
-      tabOpener[d.tabId] = src.id;
-      await chrome.storage.session.set({ tabOpener });
-    }
+    tabOpener[d.tabId] = { sourceTabId: d.sourceTabId, nodeId: src ? src.id : null, at: Date.now() };
+    await chrome.storage.session.set({ tabOpener });
+  });
+});
+
+// How the main frame got here (link, typed, bookmark, reload ...). Read once when the page is recorded.
+chrome.webNavigation.onCommitted.addListener((d) => {
+  if (d.frameId !== 0) return;
+  enqueue(async () => {
+    const { navInfo } = await tabState();
+    navInfo[d.tabId] = { url: d.url, transitionType: d.transitionType || null, qualifiers: d.transitionQualifiers || [], at: Date.now() };
+    await chrome.storage.session.set({ navInfo });
   });
 });
 
@@ -227,10 +246,11 @@ chrome.tabs.onActivated.addListener(({ tabId }) => {
 chrome.tabs.onRemoved.addListener((tabId) => {
   enqueue(async () => {
     await setPending(tabId, null);
-    const { tabLast, tabOpener } = await tabState();
+    const { tabLast, tabOpener, navInfo } = await tabState();
     delete tabLast[tabId];
     delete tabOpener[tabId];
-    await chrome.storage.session.set({ tabLast, tabOpener });
+    delete navInfo[tabId];
+    await chrome.storage.session.set({ tabLast, tabOpener, navInfo });
   });
 });
 
@@ -248,12 +268,14 @@ chrome.action.onClicked.addListener(async () => {
 
 chrome.storage.onChanged.addListener((changes, area) => {
   if (area !== "local") return;
+  if (changes.cloudConsent || changes.cloudAuth || changes.cloudPaused) kickSync().catch(() => {});
   if (changes.paused) refreshBadge();
   // provider/model changed, or recording resumed: (re)start the queue
   if (changes.embedProvider || changes.embedModel || changes.embedBaseUrl || (changes.paused && !changes.paused.newValue)) kickIndexer().catch(() => {});
 });
 chrome.runtime.onInstalled.addListener(refreshBadge);
-chrome.runtime.onStartup.addListener(() => { refreshBadge(); kickIndexer().catch(() => {}); });
+chrome.runtime.onStartup.addListener(() => { refreshBadge(); kickIndexer().catch(() => {}); kickSync().catch(() => {}); });
+self.addEventListener("online", () => kickSync().catch(() => {})); // resume after being offline
 
 // Never fail silently: unexpected errors are written to the diagnostics log (no URLs, no keys).
 self.addEventListener("unhandledrejection", (ev) => logEvent("rejection", errText(ev.reason)));

@@ -63,3 +63,29 @@ Setup: open `chrome://extensions`, load unpacked, reload the extension after eac
 44. [ ] Hover each icon, then Tab to it with the keyboard. **Expected:** the full name appears instantly in a small tooltip ("Strip view: your browsing as a time ribbon", "Tree view: your pages as a branching tree"); Enter activates; the active icon is highlighted.
 45. [ ] Settings > Views > **Open List view**. **Expected:** the List view opens, the drawer closes, no icon is highlighted, and a "List view x" chip shows in the header. Click the chip: back to the Strip and the chip disappears completely (no leftover bar).
 46. [ ] In the browser console run `chrome.storage.local.set({stripLayout:"line"})`, reload the dashboard. **Expected:** Layout shows Flow.
+
+## H. Build 5: AI Assistant (all of these are Unverified until you run them; use a throw-away profile or sample data)
+47. [ ] Header: a sparkle button before the gear. Hover it. **Expected:** the tooltip "AI Assistant: ask about your browsing". Click it: a panel opens on the right; Esc closes it. The rest of the dashboard works while it is open.
+48. [ ] With Ollama stopped, open the panel. **Expected:** the status line says no chat model is available and shows the exact fix (`ollama pull llama3.2:3b`, `OLLAMA_ORIGINS`). Nothing else in the dashboard changes.
+49. [ ] Load sample data, set Source = Sample, ask "what was I researching about sourdough?". **Expected:** the answer streams in, cites [n], and source cards appear; clicking a card selects that page on the strip. Footer: "AI can be wrong. Check the sources."
+50. [ ] Ask something that is not in the pages ("tax rules in Japan"). **Expected:** "I don't see that in your browsing", no sources.
+51. [ ] Press **Stop** during an answer. **Expected:** it stops at once; Ask works again. Watch the index status in the footer: indexing waits during an answer and resumes after.
+52. [ ] Ask a question, close and reopen the dashboard, open the chat list. **Expected:** the chat is there and its source cards still work. **Clear chat** removes it.
+53. [ ] Continue mode. **Expected:** where you stopped, time, sessions and days, last 5 pages, **Open last page** opens it. **Suggest next steps (AI)** shows 3 lines labelled "AI suggestion". **Focus this thread in search** turns on the Context button and shows "in context: ...".
+54. [ ] Context: type a query with Context ON and OFF. **Expected:** with it on, pages of the focused thread move up slightly; the chip's x turns it off.
+55. [ ] Gaps mode. **Expected:** one block per thread with facts and flags. After comparing two pages of a thread, its "never compared" flag is gone. **Suggest angles (AI)** shows 3 lines labelled "AI suggestion".
+56. [ ] Select a page > **Summarize** (also on the hover card). **Expected:** at most 3 bullets, labelled AI, with "Based on the saved text, not the full page." A second press is instant (cached).
+57. [ ] Compare two pages > **AI compare**. **Expected:** under 120 words, labelled AI; the word diff is unchanged.
+58. [ ] Hide my data ON, then open an old answer about your own pages. **Expected:** it is replaced by "Answer hidden". Summarize, AI compare and next steps refuse for your own pages. With cloud chat on, none of your own pages are ever sent.
+59. [ ] Cloud chat: Chat settings > Cloud. **Expected:** a clear warning about sending titles and snippets; the key is masked after saving; Test reports the result; no key appears in the console or in a backup file.
+60. [ ] Delete one page that an answer used, then run Delete before..., then Clear ALL. **Expected:** chats and cached summaries built from those pages disappear each time (Clear ALL empties both).
+61. [ ] Health check. **Expected:** "Chat model" PASS/FAIL, "Cloud chat key" SKIP while cloud is off.
+62. [ ] Make the assistant fail (rename `dashboard-assistant.js` in a copy of the extension). **Expected:** only a message inside the panel; the Strip, Tree and search work.
+
+## I. Cloud sync (needs your own Firebase project; not verified by automated tests)
+63. With firebase-config.js empty: the panel says it is not set up; DevTools Network shows no Firebase requests.
+64. Fill the config, reload the extension. Panel shows the consent card; Sign up is not available until the box is ticked and Enable pressed.
+65. Sign up, then see `users/<uid>/pages/<id>` documents in the Firebase console with only the nine fields.
+66. Pause: new pages stay Pending; Resume: they upload.
+67. Delete my cloud data (type DELETE): pages collection empty, `meta/consent` still there, sync paused.
+68. Sign out / Disconnect: tokens gone from the panel; local pages remain.

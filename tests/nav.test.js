@@ -10,18 +10,19 @@ const css = readFileSync(new URL("../dashboard.css", import.meta.url), "utf8");
 test("a saved line layout becomes flow; unknown values use the default; others are kept", () => {
   assert.equal(migrateLayout("line"), "flow");
   assert.equal(normalizeLayout("line"), "flow");
-  for (const m of ["flow", "arc", "loop"]) assert.equal(migrateLayout(m), m);
+  assert.equal(migrateLayout("flow"), "flow");
+  for (const m of ["arc", "loop", "line"]) assert.equal(migrateLayout(m), "flow"); // removed layouts migrate silently
   for (const m of ["zig", "", null, undefined, 5, "LINE"]) assert.equal(migrateLayout(m), DEFAULT_LAYOUT);
   assert.equal(DEFAULT_LAYOUT, "flow");
 });
 
-test("layout options: Flow, Arc, Loop only, no line, Flow tip text", () => {
-  assert.deepEqual(LAYOUT_OPTIONS.map((o) => o.id), ["flow", "arc", "loop"]);
+test("layout options: Flow only, no line/arc/loop, Flow tip text", () => {
+  assert.deepEqual(LAYOUT_OPTIONS.map((o) => o.id), ["flow"]);
   assert.ok(!LAYOUT_OPTIONS.some((o) => /line/i.test(o.id) || /^line$/i.test(o.label)));
   assert.equal(LAYOUT_OPTIONS[0].tip, "Flow: a time line that branches into arcs");
   // the real select in the page offers exactly these options
   const sel = html.slice(html.indexOf('id="layoutSel"'), html.indexOf("</select>", html.indexOf('id="layoutSel"')));
-  assert.deepEqual([...sel.matchAll(/<option value="([a-z]+)"/g)].map((m) => m[1]), ["flow", "arc", "loop"]);
+  assert.deepEqual([...sel.matchAll(/<option value="([a-z]+)"/g)].map((m) => m[1]), ["flow"]);
   assert.match(sel, /title="Flow: a time line that branches into arcs"/);
 });
 

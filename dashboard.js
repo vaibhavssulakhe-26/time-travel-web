@@ -1,6 +1,7 @@
 import { reportError } from "./dashboard-errors.js";
 import { getAllNodes, getShot, addNodesBulk, deleteSampleNodes, applyDelete, countData, clearAllData } from "./lib/db.js";
 import { planDelete, countsText } from "./lib/delete.js";
+import { parentConfidenceOf } from "./lib/parent.js";
 import { normalizeLayout, LAYOUT_OPTIONS } from "./lib/layout.js";
 import { initScrubber } from "./dashboard-scrubber.js";
 import { initRail } from "./dashboard-rail.js";
@@ -10,7 +11,8 @@ import { sheetMaxHeight } from "./lib/sheet.js";
 import { flowNoteVisible } from "./lib/flow.js";
 import { getSettings, setSettings } from "./lib/settings.js";
 import { normalizeUserEntries } from "./lib/exclude.js";
-import { limitNodes, layoutTree, signature, fitView, MAX_NODES } from "./lib/tree.js";
+import { zoomAbout, fitToBounds, wheelFactor, stepFactor } from "./lib/zoom.js";
+import { limitNodes, layoutTree, signature, MAX_NODES } from "./lib/tree.js";
 import { historyToNodes } from "./lib/importer.js";
 import { generateSamples } from "./lib/sample.js";
 import { initSearch } from "./dashboard-search.js";
@@ -31,6 +33,7 @@ const SVG_NS = "http://www.w3.org/2000/svg";
 const POLL_MS = 3000;
 
 const state = {
+  ctx: { on: false, ids: null, title: "" },
   nodes: [], all: [], pos: new Map(), found: new Set(), byId: new Map(), layout: null, sig: "", total: 0,
   raw: [], visible: [], rawById: new Map(), source: "all", hide: false, demo: NO_DEMO,
   selectedId: null, view: "strip", scale: 1, tx: 0, ty: 0, fitted: false,
@@ -259,7 +262,7 @@ async function showDetail() {
   $("dSource").textContent = n.sample ? "SAMPLE (invented demo page)" : n.imported ? "Imported from Chrome history (title and URL only)" : "Recorded while browsing";
   $("dTime").textContent = new Date(n.time).toLocaleString();
   const parent = n.parentId && state.byId.get(n.parentId);
-  $("dParent").textContent = n.parentId ? (parent ? parent.title || parent.url : "(older page, not shown)") : "none";
+  $("dParent").textContent = n.parentId ? (parent ? parent.title || parent.url : "(older page, not shown)") + ` (${parentConfidenceOf(n)})` : "none";
   $("dSnippet").textContent = n.snippet || "(no text captured)";
   $("dShot").textContent = "shot: " + (n.shotStatus || "no status (recorded before diagnostics)");
   if (n.hasShot) {
@@ -279,24 +282,20 @@ function select(id) {
 }
 
 // ---------- pan / zoom ----------
-const MIN_S = 0.05, MAX_S = 2.5;
 function applyTransform(smooth = false) {
   const w = $("world");
   w.classList.toggle("smooth", smooth && !reduceMotion());
   w.style.transform = `translate(${state.tx}px,${state.ty}px) scale(${state.scale})`;
 }
 function zoomAt(factor, cx, cy) {
-  const ns = Math.min(MAX_S, Math.max(MIN_S, state.scale * factor));
-  const k = ns / state.scale;
-  state.tx = cx - (cx - state.tx) * k;
-  state.ty = cy - (cy - state.ty) * k;
-  state.scale = ns;
+  const v = zoomAbout(state, factor, cx, cy);
+  state.scale = v.scale; state.tx = v.tx; state.ty = v.ty;
   applyTransform();
 }
 function fit(smooth = true) {
   const L = state.layout;
   const vp = $("viewport").getBoundingClientRect();
-  const f = fitView(L ? L.width : 0, L ? L.height : 0, vp.width, vp.height, { minScale: 0.25, maxScale: MAX_S });
+  const f = fitToBounds(L ? L.width : 0, L ? L.height : 0, vp.width, vp.height);
   state.scale = f.scale; state.tx = f.tx; state.ty = f.ty;
   applyTransform(smooth);
 }
@@ -341,7 +340,7 @@ function initViewport() {
   vp.addEventListener("wheel", (e) => {
     e.preventDefault();
     const r = vp.getBoundingClientRect();
-    zoomAt(Math.exp(-e.deltaY * 0.0015), e.clientX - r.left, e.clientY - r.top);
+    zoomAt(wheelFactor(e.deltaY, e.deltaMode, e.ctrlKey), e.clientX - r.left, e.clientY - r.top);
   }, { passive: false });
   vp.addEventListener("click", (e) => {
     if (moved) return;
@@ -354,8 +353,8 @@ function initViewport() {
     if (card) openPage(card.dataset.id);
   });
   const center = () => { const r = vp.getBoundingClientRect(); return [r.width / 2, r.height / 2]; };
-  $("zoomIn").addEventListener("click", () => zoomAt(1.25, ...center()));
-  $("zoomOut").addEventListener("click", () => zoomAt(0.8, ...center()));
+  $("zoomIn").addEventListener("click", () => zoomAt(stepFactor(1), ...center()));
+  $("zoomOut").addEventListener("click", () => zoomAt(stepFactor(-1), ...center()));
   $("fit").addEventListener("click", () => fit(true));
 
   $("list").addEventListener("click", (e) => {
@@ -401,7 +400,7 @@ function setView(v, persist = true) {
   $("listView").hidden = v !== "list";
   $("treeTools").hidden = v !== "tree";
   $("fxToggle").hidden = v !== "strip";
-  $("layoutWrap").hidden = v !== "strip";
+  $("layoutWrap").hidden = v !== "strip" || LAYOUT_OPTIONS.length <= 1; // with one layout left there is nothing to choose
   const pressed = pressedFor(v); // no icon is highlighted while the List view is open
   for (const b of VIEW_BUTTONS) $(b.id).setAttribute("aria-pressed", String(pressed[b.id]));
   $("listChip").hidden = !listChipVisible(v);
@@ -650,10 +649,83 @@ function initSheet() {
   });
 }
 
+// ---------- AI Assistant (lazy: nothing from it is loaded until it is used; any failure stays inside its own panel)
+let assistP = null;
+function loadAssistant() {
+  if (!assistP) {
+    assistP = import("./dashboard-assistant.js").then((m) => m.initAssistant({
+      getVisible: () => state.visible || [],
+      getHide: () => state.hide,
+      getSource: () => state.source,
+      mask: (n) => (state.hide ? maskAll([n], true)[0] : n),
+      onPick: (id) => { if (search) search.pick(id); },
+      openNode: (id) => openPage(id),
+      getSelectedId: () => state.selectedId,
+      setContext: (t) => setContext(t),
+    })).catch((e) => { assistP = null; throw e; });
+  }
+  return assistP;
+}
+// Run fn(assistant); a failure is written into `box` (or the panel) and nowhere else.
+async function withAssistant(fn, box) {
+  try { return await fn(await loadAssistant()); }
+  catch (e) {
+    const msg = "The assistant could not load: " + (e && e.message ? e.message : "unknown error") + ". The rest of the dashboard is unaffected.";
+    const t = box || $("assistErr");
+    t.hidden = false; t.textContent = msg;
+  }
+}
+function setAssistOpen(on) {
+  $("assistPanel").hidden = !on;
+  $("assistBtn").setAttribute("aria-pressed", String(on));
+  if (on) {
+    $("assistErr").hidden = true;
+    withAssistant((a) => a.show());
+  } else if (assistP) assistP.then((a) => a.abort()).catch(() => {});
+}
+function initAssistantUi() {
+  $("assistBtn").addEventListener("click", () => setAssistOpen($("assistPanel").hidden));
+  $("assistClose").addEventListener("click", () => setAssistOpen(false));
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && !$("assistPanel").hidden && $("compare").hidden) setAssistOpen(false);
+  });
+  $("sumBtn").addEventListener("click", () => { const id = state.selectedId; if (id) withAssistant((a) => a.summarize(id, $("sumBox")), $("sumBox")); });
+  $("hcSum").addEventListener("click", () => { const id = hover && hover.current(); if (id) withAssistant((a) => a.summarize(id, $("hcSumBox")), $("hcSumBox")); });
+  $("ctxBtn").addEventListener("click", async () => {
+    if (state.ctx.on) { setContext(null); return; }
+    const t = await withAssistant((a) => a.focusThread());
+    if (t) setContext(t);
+    else if (t === null) $("searchStatus").textContent = "No research thread yet (a thread needs at least 3 related pages).";
+  });
+  $("ctxChip").addEventListener("click", () => setContext(null));
+}
+function setContext(t) {
+  state.ctx = t ? { on: true, ids: new Set(t.nodeIds), title: t.title } : { on: false, ids: null, title: "" };
+  $("ctxBtn").textContent = "Context: " + (state.ctx.on ? "ON" : "OFF");
+  $("ctxBtn").setAttribute("aria-pressed", String(state.ctx.on));
+  $("ctxChip").hidden = !state.ctx.on;
+  $("ctxChip").textContent = state.ctx.on ? `in context: ${state.ctx.title} \u2715` : "";
+}
+// Remember which pairs were compared (used by Gaps). Stored with the assistant data so deleting a page removes it.
+function recordCompared(a, b) {
+  import("./lib/aitext.js").then(async (T) => { const D = await import("./lib/db.js"); await D.putCached({ key: T.comparedKey(a, b), kind: "compared", nodeIds: [a, b], text: "" }); }).catch(() => {});
+}
+
+// The shell never scrolls. If focus() or scrollIntoView() still nudges the document, put it back at once.
+window.addEventListener("scroll", () => { if (window.scrollX || window.scrollY) window.scrollTo(0, 0); }, { passive: true });
+
 async function main() {
+  initAssistantUi();
   initSheet();
   initDrawer();
   initScrollHint();
+  // Plans and integrations (a static roadmap list; lazy, a failure only affects that section).
+  $("plansBox").addEventListener("toggle", () => {
+    if (!$("plansBox").open || $("plansBody").childElementCount) return;
+    import("./lib/plans.js").then((m) => m.renderPlans($("plansBody"), document)).catch(() => { $("plansBody").textContent = "Could not load this section."; });
+  });
+  // Optional cloud sync + data retention panels: lazy, so a failure here only affects those panels.
+  import("./dashboard-cloud.js").then((m) => m.initCloud({ getHide: () => state.hide })).catch(() => { const el = $("cloudStatus"); if (el) el.textContent = "Cloud sync panel could not load."; });
   await initSettings();
   initViewport();
   $("viewStrip").addEventListener("click", () => setView("strip"));
@@ -669,6 +741,8 @@ async function main() {
     getShot: shotFor,
     openUrl: (url) => { const u = realUrl(url, state.rawById); if (u) chrome.tabs.create({ url: u }); },
     onChange: () => { if (strip) strip.redraw(); },
+    onOpen: (a, b) => recordCompared(a, b),
+    onAiCompare: (a, b, box) => withAssistant((x) => x.aiCompare(a, b, box), box),
   });
   let fxOn = true, layout = "flow";
   try {
@@ -735,6 +809,7 @@ async function main() {
   search = await initSearch({
     getAllNodes: () => state.visible, // real (unmasked) text so ranking is unchanged; results are masked when shown
     mask: (n) => (state.hide ? maskAll([n], true)[0] : n),
+    getContext: () => state.ctx,
     setFound,
     onPick: (id) => {
       select(id);

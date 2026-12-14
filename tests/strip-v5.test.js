@@ -267,3 +267,16 @@ test("extents are cached and finite; fitFocal still grows with the canvas", () =
   for (const mode of LAYOUTS) assert.ok(fitFocal(mode, 1600, 520) > fitFocal(mode, 800, 260));
   assert.ok(focusU(0, 60) > 0);
 });
+
+// ---- continuous Flow: the trunk is drawn past both canvas edges
+import { bleedU } from "../lib/ribbon.js";
+test("bleedU: the extra ribbon on each side covers the canvas edge at the worst pan, grows with width, is bounded and safe", () => {
+  const LEN = 3.6, k = 220; // px per world unit
+  const e = bleedU(1920, k, LEN);
+  // the oldest node sits 0.5 - MARGIN of the ribbon from its end; at worst the view has panned 15% of W towards it.
+  // Distance from the oldest node to the left canvas edge, in px: 0.5 W + 0.15 W. The extra ribbon must reach it.
+  assert.ok(e * LEN * k * 0.8 >= 0.65 * 1920 - 1);
+  assert.ok(bleedU(3840, k, LEN) > bleedU(1920, k, LEN));
+  assert.ok(bleedU(1e9, 1, 1) <= 2.5);
+  for (const bad of [0, -5, NaN, undefined]) assert.equal(bleedU(bad, k, LEN), 0.5);
+});

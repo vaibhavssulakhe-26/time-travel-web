@@ -24,6 +24,17 @@ Before you start: the extension is loaded, the dashboard is open, Pause tracking
 
 **2:40 Wrap up (20 s).** Toggle dark/light. Open gear > Storage and backup: "Export backup never includes the API key." Close with the limits: "It only remembers pages visited after installing and it reopens pages rather than restoring their state."
 
+## Assistant segment (90 seconds, needs a local chat model)
+
+Setup: Source = Sample (nothing personal is used), sparkle button in the header.
+
+1. **Ask (30 s).** Open the assistant, type "what was I researching about sourdough?". Say: "It answers only from my saved titles and snippets and cites them." Point at the [1] [2] links and click a source card: the strip jumps to that page. Read the footer: "AI can be wrong. Check the sources."
+2. **Continue research (20 s).** Press **Continue**. Show where I stopped, the last 5 pages in order, the number of sessions and days, and **Open last page**. Press **Suggest next steps (AI)** and point at the "AI suggestion" label.
+3. **AI compare (20 s).** Select the two laptop reviews (Compare, then pick page B) and press **AI compare**. Point at the "AI" label and at the unchanged word diff above it.
+4. **Gaps (20 s).** Press **Gaps**. Show the flags (single source, stale, shallow, never compared) and that **never compared** disappears for the laptop thread after the compare you just did.
+
+Fallback if no chat model is available: the panel shows the exact fix (`ollama pull llama3.2:3b`, `OLLAMA_ORIGINS=chrome-extension://*`). Say "the assistant is optional". Then show **Continue** and **Gaps**: their facts and flags need no model. Skip Ask, Summarize and AI compare.
+
 ## Fallback if Ollama is down
 
 - Nothing in the demo needs the internet or Ollama. If AI is unavailable the chip says **Keyword** and the status line says "AI search offline, using keyword search". The headline query still returns the book page, because the keyword plus time-phrase path finds it. Say: "AI mode adds ranking by meaning; this is the plain keyword mode."

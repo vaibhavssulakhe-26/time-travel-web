@@ -52,6 +52,29 @@ In **AI search settings** choose "Own API key", enter a base URL (ending in `/v1
 
 **Privacy warning:** with this option, page titles and text snippets are sent to the provider you configure. The key is kept only in this browser's extension storage (`chrome.storage.local`, not encrypted), shown masked, never logged and never exported.
 
+## AI Assistant (Build 5, optional)
+
+Open it with the sparkle button in the header (tooltip "AI Assistant: ask about your browsing"); Esc closes it. It never loads until you use it, so a failure there shows a message inside the panel and cannot break the dashboard.
+
+| Feature | Status |
+| --- | --- |
+| **Ask** (chat over your saved pages: top 6 pages, numbered, cited as [n], source cards that jump to the page) | Implemented. Pure parts tested in Node with a mocked client; the real model and the panel are **Unverified** in a browser |
+| **Local Ollama chat** (`/api/chat`, default `llama3.2:3b`, otherwise the first installed non-embedding model) | Implemented; **Unverified** against a real Ollama |
+| **Cloud chat** (OpenAI-compatible, OFF by default; Groq and OpenRouter are only suggested base URLs) | Implemented; **Unverified** against a real provider |
+| **Continue research** (where you stopped, last 5 pages, open last page; facts need no model; 3 next steps are labelled AI suggestion) | Implemented; facts tested in Node |
+| **Gaps** (single source, stale over 7 days, shallow under 5 pages, never compared; 3 optional "angles", labelled AI suggestion) | Implemented; flags tested in Node |
+| **Summarize** (detail panel and hover card) and **AI compare** (Compare panel) | Implemented; they use only the saved title and snippet, not the full page. **Unverified** in a browser |
+| **Context toggle** (small boost for the focused research thread, with an "in context" chip) | Implemented; boost function tested |
+| **Saved chats and cached summaries** (new IndexedDB stores, database version 3, existing data untouched) | Implemented; migration and cleanup tested with fakes; the real IndexedDB upgrade is **Unverified** |
+
+Set up the chat model once: install Ollama, run `ollama pull llama3.2:3b`, and if the extension is blocked start Ollama with `OLLAMA_ORIGINS=chrome-extension://* ollama serve`. Without a chat model the assistant says so and shows these steps; search, Continue facts and Gaps flags keep working.
+
+**What the assistant can and cannot do.** Answers come only from the retrieved titles and snippets (not the full pages), can be wrong, and are never verified by the extension: always check the sources. The model has no tools and takes no actions. Page text is passed as data inside fenced blocks, and model output is shown as plain text (line breaks and [n] links only, never HTML). Each question is answered on its own (earlier chat turns are saved for you but are not sent back to the model). Research threads are built by greedy similarity clustering of the saved vectors (or of words and domains when there are none), so topics can be split or merged. Context-aware search, Continue and Gaps use only the pages shown by the Source filter.
+
+**Cloud privacy note.** Cloud chat is off by default. When you switch it on, the titles and snippets of the pages retrieved for each question (and of the pages you summarize or compare) are sent to the provider you configured. With **Hide my data** ON your own pages are never sent to a cloud provider, and with Source = Sample only invented pages exist. The key is stored only in `chrome.storage.local`, shown masked, never logged and never exported. The manifest already grants http(s) site access and the content security policy already allows local and https connections, so no new permission was needed; the extension still asks `chrome.permissions` for the custom host when you save a cloud URL (this is a no-op when already granted).
+
+While an answer is being generated the background indexing queue waits and then resumes.
+
 ## Privacy statement
 
 - All data (pages, screenshots, vectors, settings) is stored in your browser on your computer. There is no server, account, analytics or telemetry.
@@ -114,3 +137,11 @@ Measured in Node 22 (not in the browser) with 5000 synthetic nodes: keyword sear
 - Backup import keeps what you already have; it does not overwrite pages with the same id.
 - Nothing here has been verified by the author in a real browser yet: run [QA_CHECKLIST.md](QA_CHECKLIST.md).
 - Sync, sharing and automatic clean-up are **planned, not built**.
+
+## Optional cloud sync (Firebase REST, off by default)
+Nothing is sent anywhere unless you set it up yourself.
+1. Copy `firebase-config.example.js` values into `firebase-config.js` (apiKey, projectId from your Firebase console). Empty values keep sync unavailable.
+2. In Firebase: enable Email/Password sign-in and create a Firestore database. Use rules that only let a signed-in user touch their own data, for example `match /users/{uid}/{document=**} { allow read, write: if request.auth != null && request.auth.uid == uid; }`.
+3. In Settings > Cloud sync, read the consent card, tick the box and press Enable, then sign up or sign in.
+
+Uploaded per page (metadata only): id, url, title, domain, visit time, parent id, parent confidence, navigation type, tab id, at `users/{uid}/pages/{nodeId}` (the node id is the document id, so repeats never duplicate). Never uploaded: snippets, screenshots, search vectors, chats, API keys, Sample pages, excluded sites. URLs and titles can contain private data. "Hide my data" does not change what is synced. Pause stops uploads; "Delete my cloud data" removes `users/{uid}/pages` only; Disconnect clears tokens and consent and keeps local data. Retries back off from 15 s to 10 min and resume after a service-worker restart or when the browser comes back online. Not verified against a real Firebase project.

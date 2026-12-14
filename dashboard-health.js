@@ -38,6 +38,16 @@ export async function runHealth() {
   await step(async () => H.evalContentScript(await probeContent()));
   const cfg = await getEmbedConfig();
   await step(async () => H.evalProvider(await testConnection(cfg), cfg.provider === "api" ? "Provider" : "Ollama"));
+  await step(async () => { // chat model + cloud key (the assistant code is loaded only here, inside the guard)
+    const L = await import("./lib/llm.js");
+    const C = await import("./lib/llmconfig.js");
+    const chat = await C.getChatConfig();
+    if (chat.provider === "cloud") {
+      const t = await L.checkCloudKey(chat);
+      return [H.evalChatModel(t.ok ? { ok: true, message: `Cloud chat model ${chat.model} configured.` } : t), H.evalCloudChat(true, t)];
+    }
+    return [H.evalChatModel(await L.checkOllamaChat()), H.evalCloudChat(false)];
+  });
   await step(() => [H.evalScreenshotPermission(granted), H.liveCaptureSkipped()]);
   await step(async () => {
     const c = await countData();

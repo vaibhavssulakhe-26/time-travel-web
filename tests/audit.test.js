@@ -21,7 +21,7 @@ const rel = (f) => f.slice(root.length);
 test("manifest asks for the minimum permissions, no incognito, strict CSP", () => {
   assert.deepEqual([...manifest.permissions].sort(), ["storage", "tabs", "webNavigation"]);
   assert.deepEqual(manifest.optional_permissions, ["history"]);
-  assert.deepEqual(manifest.host_permissions, ["http://*/*", "https://*/*"]);
+  assert.deepEqual(manifest.host_permissions, ["http://*/*", "https://*/*", "https://identitytoolkit.googleapis.com/*", "https://securetoken.googleapis.com/*", "https://firestore.googleapis.com/*"]); // the last three: optional cloud sync (Firebase REST)
   assert.ok(!JSON.stringify(manifest).includes("<all_urls>"));
   assert.equal(manifest.incognito, "not_allowed");
   const csp = manifest.content_security_policy.extension_pages;
@@ -55,7 +55,7 @@ test("network calls exist only for the configured provider (and local data: URLs
   for (const f of js) {
     text(f).split("\n").forEach((line, i) => {
       if (!net.test(line) || /^\s*\/\//.test(line)) return;
-      const ok = rel(f) === "lib/embed.js" // provider calls (Ollama or the user's API)
+      const ok = rel(f) === "lib/embed.js" || rel(f) === "lib/cloud.js" || rel(f) === "lib/llm.js" // lib/cloud.js = optional, consent-gated Firebase sync; provider calls (Ollama or the user's API; llm.js = optional chat provider)
         || /fetch\((dataUrl|u)\)/.test(line); // decode a local data: URL
       assert.ok(ok, `${rel(f)}:${i + 1}: unexpected network call: ${line.trim()}`);
     });

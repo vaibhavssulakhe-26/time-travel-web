@@ -8,7 +8,7 @@ import {
   clamp, stripNodes, sparkles, stars, TAU, STRIP_MAX_NODES,
   makeParticles, stepParticles, makeSlowDetector, rng,
 } from "./lib/mobius.js";
-import { ribbonPoint, nodeU, modeView, normalizeLayout, focusU, renderWindow, fitShape, cameraFor, RIBBON_HALF_DEFAULT } from "./lib/layout.js";
+import { ribbonPoint, nodeU, modeView, normalizeLayout, focusU, renderWindow, fitShape, cameraFor, RIBBON_HALF_DEFAULT, LINE_LEN } from "./lib/layout.js";
 import {
   makeMotion, addVelocity, setVelocity, easeTo, stepNodes, stepMotion, isMotionIdle, relax,
   shouldJump, jumpPlan, jumpAt, arcControl, arcPoint, introPlan, introAt,
@@ -20,7 +20,7 @@ import { tileSpec } from "./lib/tile.js";
 import { hoverTarget } from "./lib/hover.js";
 import { buildFlow, flowGeometry, flowFit, focusWorld, laneStep, branchInfo, drawnBranches, geometryPoints } from "./lib/flow.js";
 import { composeOpen, isOpenMode, LEADER_MAX } from "./lib/compose.js";
-import { endFade, taperScale, sideFade } from "./lib/ribbon.js";
+import { endFade, taperScale, sideFade, bleedU } from "./lib/ribbon.js";
 import { forkIndexes, hookStrength } from "./lib/hooks.js";
 import { wheelAmount, wheelSteps, dragView, releaseVelocity } from "./lib/input.js";
 
@@ -256,7 +256,7 @@ export function initStrip({ canvas, getShot, getTheme, getMarks, onSelect, onOpe
     const flowOn = mode === "flow" && !!geom && !!flow && flow.branches.length > 0 && geom.n === nN; // no branches: Flow is exactly Line
     if (flowOn && !geomFit) geomFit = flowFit(geom, DIST);
     const focusRibbon = flowOn ? geom.nodes[fIdx].ribbon : -2;
-    const win = flowOn ? { u0: geom.trunk.u0, len: Math.max(0.05, geom.trunk.u1 - geom.trunk.u0) } : renderWindow(mode, uf);
+    let win = flowOn ? { u0: geom.trunk.u0, len: Math.max(0.05, geom.trunk.u1 - geom.trunk.u0) } : renderWindow(mode, uf);
     // Line / Arc / Flow: the shape and the card row are one block, centred, the row a fixed gap below the shape.
     // Loop keeps the fixed bottom row.
     const open = isOpenMode(mode);
@@ -269,15 +269,17 @@ export function initStrip({ canvas, getShot, getTheme, getMarks, onSelect, onOpe
     const RH = comp ? H - plan.hint : Math.max(120, plan.rowTop - 8); // area the ribbon may use (edges fade out inside it)
     const fit = comp ? comp.fit : fitShape(mode, W, H, RH, DIST, null); // scale from the shape's projected bounds: never zooms while you travel
     W_HALF = fit.w;
+    const bleed = mode === "flow" || mode === "line"; // Flow: one continuous ribbon that runs past both canvas edges (no end caps, no fade-out ends)
+    if (bleed) { const e = bleedU(W, fit.focal / DIST, LINE_LEN); win = { u0: win.u0 - e, len: win.len + 2 * e }; }
     const view = cameraFor({ mode, uf, W, RH, focal: fit.focal, yawOff, pitchOff, dist: DIST, R, centre: flowOn ? geomFit.centre : null, focusWorld: flowOn ? focusWorld(geom, m.pos) : null, cy: comp ? comp.cy : null, lockY: !!comp }); // pans sideways by at most 15%
     const cam = view.cam;
     const ax = view.focus.x, ay = view.focus.y; // where the focus point is on screen
     const ribbons = [];
-    const addRibbon = (id, pointFn, u0, len, segs, closed, dim, taper = false) => {
+    const addRibbon = (id, pointFn, u0, len, segs, closed, dim, taper = false, noFade = false) => {
       const pf = taper ? (u, s2) => pointFn(u, s2 * taperScale(u)) : pointFn; // a branch's free end narrows to a point
       const qs = buildQuads(segs, R, W_HALF, cam, pf, closed);
       const fqr = id === focusRibbon ? clamp(Math.round(((uf - u0) / len) * segs), 0, segs - 1) : -1e9; // quad at the focus
-      for (const q of qs) { q.t = (u0 + ((q.i + 0.5) / segs) * len) * TAU; q.dim = dim; q.fqr = fqr; q.ef = closed ? 1 : endFade((q.i + 0.5) / segs); } // colour travels with the ribbon; open ribbons fade out at both ends
+      for (const q of qs) { q.t = (u0 + ((q.i + 0.5) / segs) * len) * TAU; q.dim = dim; q.fqr = fqr; q.ef = closed || noFade ? 1 : endFade((q.i + 0.5) / segs); } // colour travels with the ribbon; open ribbons fade out at both ends
       const r = { id, quads: qs, u0, len, segs };
       ribbons.push(r);
       return r;
@@ -285,14 +287,14 @@ export function initStrip({ canvas, getShot, getTheme, getMarks, onSelect, onOpe
     let stubs = [];
     let main;
     if (flowOn) {
-      main = addRibbon(-1, (u, s2) => geom.trunk.point(win.u0 + u * win.len, s2), win.u0, win.len, clamp(Math.round(SEGMENTS * win.len), 60, SEGMENTS), false, 1);
+      main = addRibbon(-1, (u, s2) => geom.trunk.point(win.u0 + u * win.len, s2), win.u0, win.len, clamp(Math.round(SEGMENTS * win.len), 60, SEGMENTS * 4), false, 1, false, bleed);
       const drawn = drawnBranches(flow, fIdx);
       for (const rb of geom.ribbons) {
         if (drawn.has(rb.id)) addRibbon(rb.id, (u, s2) => rb.point(rb.u0 + u * (rb.u1 - rb.u0), s2), rb.u0, rb.u1 - rb.u0, clamp(Math.round(SEGMENTS * (rb.u1 - rb.u0)), 24, 200), false, rb.id === focusRibbon ? 1 : 0.62, true);
         else stubs.push(rb);
       }
     } else {
-      main = addRibbon(-2, (u, s2) => ribbonPoint(mode, win.u0 + u * win.len, s2, R), win.u0, win.len, SEGMENTS, mode === "loop", 1);
+      main = addRibbon(-2, (u, s2) => ribbonPoint(mode, win.u0 + u * win.len, s2, R), win.u0, win.len, bleed ? clamp(Math.round(SEGMENTS * win.len), 60, SEGMENTS * 4) : SEGMENTS, mode === "loop", 1, false, bleed);
     }
     const strands = effects && !reduce(); // strand texture: off when Effects is off or motion is reduced
     const quads = main.quads;
@@ -469,7 +471,7 @@ export function initStrip({ canvas, getShot, getTheme, getMarks, onSelect, onOpe
       if (mode === "loop") { // Loop: unchanged
         fade(fs, 0, 0, 0, 0, 0, fs, H);
         fade(W - fs, 0, W, 0, W - fs, 0, fs, H);
-      } else { // Line, Arc, Flow: eased fade over 6% of the width, so the trunk is never cut flat
+      } else if (!bleed) { // open layouts that still end inside the canvas: eased fade over 6% of the width. Flow bleeds past the edges, so it has none
         const sf = sideFade(W);
         const eased = (x0, x1) => { const gr = ctx.createLinearGradient(x0, 0, x1, 0); for (const [p, a] of sf.stops) gr.addColorStop(p, `rgba(0,0,0,${a})`); ctx.fillStyle = gr; };
         eased(0, sf.width); ctx.fillRect(0, 0, sf.width, H);

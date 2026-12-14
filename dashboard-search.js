@@ -99,7 +99,13 @@ async function runSearchInner() {
       const missing = cand.filter((n) => !vectors.has(n.id)).length;
       if (missing) notes.push(`${missing} of ${cand.length} pages not indexed yet: keyword match only for those.`);
     }
-    results = rankHybrid({ nodes: cand, vectors, queryVec, query: parsed.rest, limit: 5 });
+    const ctx = api.getContext ? api.getContext() : null;
+    const useCtx = !!(ctx && ctx.on && ctx.ids && ctx.ids.size);
+    results = rankHybrid({ nodes: cand, vectors, queryVec, query: parsed.rest, limit: useCtx ? 40 : 5 });
+    if (useCtx) { // context-aware: a small boost for the focused thread (pure function, loaded on demand)
+      try { const S = await import("./lib/sessions.js"); results = S.applyContextBoost(results, ctx.ids).slice(0, 5); }
+      catch { results = results.slice(0, 5); notes.push("Context boost unavailable."); }
+    }
   }
   if (!results.length) {
     notes.push(!all.length ? "No pages saved yet. Browse a little or load sample data in Settings."
@@ -207,5 +213,5 @@ export async function initSearch(a) {
   initSearchBar();
   watchIndexStatus();
   await initProviderSettings();
-  return { kick };
+  return { kick, pick: (id) => api.onPick(id) };
 }

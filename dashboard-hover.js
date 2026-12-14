@@ -22,6 +22,7 @@ export function initHover({ stage, getNode, getShot, openPage }) {
     const n = getNode(id);
     if (!n) return hideNow();
     clearTimeout(hideTimer); hideTimer = 0;
+    if (shownId !== id) { $("hcSumBox").hidden = true; $("hcSumBox").textContent = ""; }
     $("hcTitle").textContent = n.title || n.url;
     $("hcSnippet").textContent = n.snippet || (n.sample ? "Sample page (invented demo data)." : n.imported ? "Imported from Chrome history (title and address only)." : "(no text captured)");
     card.hidden = false;

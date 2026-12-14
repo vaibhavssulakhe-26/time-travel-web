@@ -46,17 +46,18 @@ test("masked url can be resolved on purpose; normal urls pass through", () => {
   assert.equal(realUrl("hidden://gone", byId), null);
 });
 test("demo: enter saves previous source and layout, exit restores them", () => {
-  const e = enterDemo(NO_DEMO, { source: "mine", layout: "arc" });
+  const e = enterDemo(NO_DEMO, { source: "mine", layout: "flow" });
   assert.deepEqual(e.apply, { source: "sample", layout: "flow" });
-  assert.deepEqual(e.demo, { active: true, prev: { source: "mine", layout: "arc" } });
+  assert.deepEqual(e.demo, { active: true, prev: { source: "mine", layout: "flow" } });
   const again = enterDemo(e.demo, { source: "sample", layout: "flow" }); // pressed twice
-  assert.deepEqual(again.demo.prev, { source: "mine", layout: "arc" });
+  assert.deepEqual(again.demo.prev, { source: "mine", layout: "flow" });
   const x = exitDemo(again.demo);
-  assert.deepEqual(x.apply, { source: "mine", layout: "arc" });
+  assert.deepEqual(x.apply, { source: "mine", layout: "flow" });
   assert.deepEqual(x.demo, NO_DEMO);
   assert.equal(exitDemo(NO_DEMO).apply, null);
   assert.deepEqual(sanitizeDemo({ active: true, prev: { source: "x", layout: "y" } }).prev, { source: "all", layout: "flow" });
   assert.deepEqual(sanitizeDemo("junk"), NO_DEMO);
+  assert.equal(enterDemo(NO_DEMO, { source: "mine", layout: "arc" }).demo.prev.layout, "flow"); // a layout that no longer exists is saved as flow
 });
 test("sample plan replaces only sample nodes and never touches mine; dates follow now", () => {
   const p = planSamples([mine, imp, { ...smp, id: "sample-0-0" }], Date.UTC(2027, 0, 1));
