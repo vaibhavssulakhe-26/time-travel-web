@@ -3,7 +3,7 @@
 :root {
   --bg: #f6efe3; --bg-grid: #5a3a1a14; --panel: #fbf5ea; --ink: #2a1d12; --ink-dim: #6e5a47;
   --card: #fffaf0; --card-border: #dcc9ad; --thread: #c2540a; --thread-glow: none;
-  --teal: #b45309; --accent: #6d28d9; --amber: #d97706; --violet: #7c3aed; --ok: #2e7d32; --bad: #b3261e; --placeholder: #e4d6bf;
+  --teal: #9a4a07; --accent: #6d28d9; --amber: #d97706; --violet: #7c3aed; --ok: #2a7030; --bad: #b3261e; --placeholder: #e4d6bf;
   --shadow: 0 2px 6px #4a381f26, 0 8px 18px #4a381f1a; --shadow-sel: 0 3px 10px #6d28d940;
   --mono: ui-monospace, "SF Mono", Menlo, Consolas, "DejaVu Sans Mono", monospace;
   color-scheme: light;
@@ -116,7 +116,8 @@ main { display: grid; grid-template-columns: minmax(0, 1fr) 320px; grid-template
 #list .t { font-weight: 600; word-break: break-word; }
 #list .s { font-size: 12px; color: var(--ink-dim); overflow-wrap: anywhere; }
 
-@media (max-width: 760px) { main { grid-template-columns: 1fr; grid-template-rows: 1fr auto; } #detail { max-height: 40vh; border-left: 0; border-top: 1px solid var(--card-border); } }
+@media (max-width: 1024px) { main { grid-template-columns: minmax(0, 1fr) 260px; } header { gap: 8px; padding: 8px 12px; } }
+@media (max-width: 760px) { main { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr) auto; } #detail { max-height: 40vh; border-left: 0; border-top: 1px solid var(--card-border); } }
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; animation: none !important; scroll-behavior: auto !important; } }
 
 /* ---- compare (Stage 5) ---- */
@@ -363,3 +364,12 @@ h1 .amber { color: var(--amber); }
 .planList { margin: 4px 0 4px 18px; padding: 0; font-size: 13px; }
 .planList.integ { list-style: none; margin-left: 0; }
 .planList.integ li { margin: 4px 0; }
+
+/* Polish: one set of states for every button, visible focus everywhere, calmer hidden-tab behaviour */
+button:active:not(:disabled) { transform: translateY(1px); }
+button:disabled, select:disabled, input:disabled { opacity: .5; cursor: not-allowed; }
+summary:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-visible, [tabindex]:focus-visible, .card:focus-visible, a:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+#q:focus-visible { outline: none; } /* the search bar shows its glow instead */
+.tabHidden *, .tabHidden *::before, .tabHidden *::after { animation-play-state: paused !important; }
+@media (max-width: 760px) { .drawer { width: 100vw; } header .tools { width: 100%; } }
+.noFx .scrollHint svg, .noFx .drawer { animation: none !important; }

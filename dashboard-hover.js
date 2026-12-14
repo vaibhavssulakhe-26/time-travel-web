@@ -1,7 +1,7 @@
 // Hover preview: a larger card with thumbnail, title, snippet and a "Jump back here" button.
 // Shown for hovered cards and dots, and for the focused card while the canvas has keyboard focus.
 // It sits right after the canvas in the tab order, so the button is keyboard reachable.
-import { previewPlacement } from "./lib/hover.js";
+import { previewPlacement, clampToViewport } from "./lib/hover.js";
 
 const $ = (id) => document.getElementById(id);
 
@@ -27,7 +27,10 @@ export function initHover({ stage, getNode, getShot, openPage }) {
     $("hcSnippet").textContent = n.snippet || (n.sample ? "Sample page (invented demo data)." : n.imported ? "Imported from Chrome history (title and address only)." : "(no text captured)");
     card.hidden = false;
     const W = stage.clientWidth, H = stage.clientHeight;
-    const pl = previewPlacement(rect, W, H, { w: Math.min(340, W - 16), h: 150 });
+    const w = Math.min(340, W - 16);
+    card.style.width = `${w}px`;
+    const h = card.offsetHeight || 150; // the real height (a summary makes the card taller)
+    const pl = clampToViewport(previewPlacement(rect, W, H, { w, h }), { w: W, h: H }, 8);
     card.style.left = `${pl.x}px`; card.style.top = `${pl.y}px`; card.style.width = `${pl.w}px`;
     if (shownId !== id) {
       shownId = id; revoke();
@@ -37,6 +40,14 @@ export function initHover({ stage, getNode, getShot, openPage }) {
         url = URL.createObjectURL(blob); img.src = url; img.hidden = false;
       }).catch(() => {});
     }
+  }
+  // The card grows when the thumbnail or a summary appears: keep it inside the stage whenever its size changes.
+  if (typeof ResizeObserver === "function") {
+    new ResizeObserver(() => {
+      if (card.hidden) return;
+      const p = clampToViewport({ x: card.offsetLeft, y: card.offsetTop, w: card.offsetWidth, h: card.offsetHeight }, { w: stage.clientWidth, h: stage.clientHeight }, 8);
+      card.style.left = `${p.x}px`; card.style.top = `${p.y}px`;
+    }).observe(card);
   }
   $("hcJump").addEventListener("click", () => { if (shownId) openPage(shownId); });
   card.addEventListener("pointerleave", () => hide(120));

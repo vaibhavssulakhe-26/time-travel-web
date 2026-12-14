@@ -388,6 +388,7 @@ function updateFlowNote() {
 }
 
 function showFx(on) {
+  document.documentElement.classList.toggle("noFx", !on); // Effects OFF also stops the decorative CSS animations
   $("fxToggle").setAttribute("aria-pressed", String(on));
   $("fxToggle").textContent = on ? "Effects: ON" : "Effects: OFF";
 }
@@ -712,6 +713,7 @@ function recordCompared(a, b) {
 }
 
 // The shell never scrolls. If focus() or scrollIntoView() still nudges the document, put it back at once.
+document.addEventListener("visibilitychange", () => document.documentElement.classList.toggle("tabHidden", document.hidden)); // CSS animations pause while the tab is hidden
 window.addEventListener("scroll", () => { if (window.scrollX || window.scrollY) window.scrollTo(0, 0); }, { passive: true });
 
 async function main() {
